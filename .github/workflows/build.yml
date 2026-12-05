@@ -9,9 +9,14 @@ on:
 permissions:
   contents: write          # necessário para publicar a Release
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true # cancela builds antigos quando chega um commit novo
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 20    # se algo travar, o GitHub cancela sozinho
     steps:
       - name: Baixar o código
         uses: actions/checkout@v4
@@ -31,11 +36,27 @@ jobs:
           }
           Get-Item $destino
 
+      # "pip install vgamepad" abre o instalador gráfico do driver e fica esperando
+      # um clique (travava o build). Por isso pegamos o código do vgamepad direto do
+      # PyPI, sem rodar o instalador.
+      - name: Obter o vgamepad sem instalar o driver
+        shell: pwsh
+        run: |
+          $info = Invoke-RestMethod "https://pypi.org/pypi/vgamepad/json"
+          $url = ($info.urls | Where-Object { $_.packagetype -eq "sdist" } | Select-Object -First 1).url
+          Invoke-WebRequest $url -OutFile vgamepad.tar.gz
+          New-Item -ItemType Directory -Force -Path vg_src | Out-Null
+          tar -xzf vgamepad.tar.gz -C vg_src
+          $pasta = (Get-ChildItem vg_src -Directory | Select-Object -First 1).FullName
+          Copy-Item "$pasta\vgamepad" -Destination . -Recurse
+          Write-Host "DLLs encontradas no vgamepad:"
+          Get-ChildItem -Recurse vgamepad -Filter *.dll | ForEach-Object { $_.FullName }
+
       - name: Gerar o .exe com PyInstaller
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip pyinstaller vgamepad pygame
-          python -m PyInstaller --noconfirm --onefile --name controle_ps4 --collect-all vgamepad controle_ps4.py
+          python -m pip install --upgrade pip pyinstaller pygame
+          python -m PyInstaller --noconfirm --onefile --name controle_ps4 --paths . --collect-all vgamepad controle_ps4.py
 
       - name: Instalar Inno Setup
         shell: pwsh
