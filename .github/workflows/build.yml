@@ -56,7 +56,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip pyinstaller pygame
-          python -m PyInstaller --noconfirm --onefile --name controle_ps4 --paths . --collect-all vgamepad controle_ps4.py
+          python -m PyInstaller --noconfirm --onefile --windowed --name controle_ps4 --paths . --collect-all vgamepad controle_ps4.py
 
       - name: Instalar Inno Setup
         shell: pwsh
