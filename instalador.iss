@@ -31,17 +31,15 @@ Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "redist\{#ViGEm}"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: PrecisaViGEm
 
 [Icons]
-Name: "{group}\Iniciar Controle PS4"; Filename: "{app}\{#AppExe}"
-Name: "{group}\Descobrir botões do controle"; Filename: "{app}\{#AppExe}"; Parameters: "--descobrir"
-Name: "{group}\Editar configuração"; Filename: "{app}\{#AppExe}"; Parameters: "--config"
+Name: "{group}\Controle PS4 Virtual"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Controle PS4"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
-Name: "{commonstartup}\Controle PS4"; Filename: "{app}\{#AppExe}"; Tasks: autostart
+Name: "{commonstartup}\Controle PS4"; Filename: "{app}\{#AppExe}"; Parameters: "--minimizado"; Tasks: autostart
 
 [Run]
 ; Instala o driver em modo silencioso, só se ainda não existir
 Filename: "{tmp}\{#ViGEm}"; Parameters: "/exenoui /qn /norestart"; StatusMsg: "Instalando o driver ViGEmBus..."; Flags: waituntilterminated; Check: PrecisaViGEm
-Filename: "{app}\{#AppExe}"; Parameters: "--descobrir"; Description: "Abrir o assistente para descobrir os botões agora"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "{app}\{#AppExe}"; Description: "Abrir o Controle PS4 Virtual agora"; Flags: postinstall nowait skipifsilent
 
 [Code]
 function PrecisaViGEm: Boolean;
