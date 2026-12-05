@@ -1,0 +1,59 @@
+name: Gerar instalador
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]          # ex.: git tag v1.0 && git push origin v1.0  -> cria uma Release
+  workflow_dispatch:       # permite rodar manualmente pela aba Actions
+
+permissions:
+  contents: write          # necessário para publicar a Release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Baixar o driver ViGEmBus
+        shell: pwsh
+        run: |
+          $destino = "redist\ViGEmBus_1.22.0_x64_x86_arm64.exe"
+          if (-not (Test-Path $destino)) {
+            New-Item -ItemType Directory -Force -Path redist | Out-Null
+            Invoke-WebRequest -Uri "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" -OutFile $destino
+          }
+          Get-Item $destino
+
+      - name: Gerar o .exe com PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pyinstaller vgamepad pygame
+          python -m PyInstaller --noconfirm --onefile --name controle_ps4 --collect-all vgamepad controle_ps4.py
+
+      - name: Instalar Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Gerar o instalador
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" instalador.iss
+
+      - name: Guardar o instalador como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: Instalador_ControlePS4
+          path: saida/Instalador_ControlePS4.exe
+
+      - name: Publicar na Release (somente em tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: saida/Instalador_ControlePS4.exe
