@@ -1,0 +1,5 @@
+Coloque aqui o instalador do driver ViGEmBus, com este nome exato:
+
+    ViGEmBus_1.22.0_x64_x86_arm64.exe
+
+Download: https://github.com/nefarius/ViGEmBus/releases  (versão 1.22.0)
