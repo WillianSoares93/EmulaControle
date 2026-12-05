@@ -143,6 +143,33 @@ def valor_gatilho(joy, indice, cfg):
     return max(0.0, min(1.0, v))
 
 
+def ler_dpad(joy, cfg):
+    """Direção do D-pad como (x, y), vindo do hat ou de 4 botões."""
+    if cfg["dpad_hat"] is not None and cfg["dpad_hat"] < joy.get_numhats():
+        return joy.get_hat(cfg["dpad_hat"])
+    db, nb = cfg["dpad_botoes"], joy.get_numbuttons()
+
+    def p(chave):
+        i = db.get(chave)
+        return i is not None and i < nb and bool(joy.get_button(i))
+    return int(p("direita")) - int(p("esquerda")), int(p("cima")) - int(p("baixo"))
+
+
+def estado_visual(joy, cfg):
+    """Estado simplificado (para desenhar na interface)."""
+    botoes = {int(k): v.upper() for k, v in cfg["botoes"].items()}
+    nb = joy.get_numbuttons()
+    ativos = {nome for i, nome in botoes.items() if i < nb and joy.get_button(i)}
+    eixos, inv, zm = cfg["eixos"], cfg["inverter"], cfg["zona_morta"]
+    est = {"botoes": ativos, "dpad": ler_dpad(joy, cfg)}
+    for k in ("lx", "ly", "rx", "ry"):
+        est[k] = zona_morta(ler_eixo(joy, eixos[k], inv[k]), zm)
+    for k in ("l2", "r2"):
+        v = valor_gatilho(joy, eixos.get(k), cfg)
+        est[k] = v if v is not None else (1.0 if k.upper() in ativos else 0.0)
+    return est
+
+
 def aplicar(joy, virtual, cfg):
     """Copia o estado do controle físico para o DualShock 4 virtual."""
     botoes = {int(k): v.upper() for k, v in cfg["botoes"].items()}
@@ -176,17 +203,7 @@ def aplicar(joy, virtual, cfg):
         definir(v)
         (virtual.press_button if v > 0.5 else virtual.release_button)(BOTOES_DS4[nome])
 
-    # D-pad
-    if cfg["dpad_hat"] is not None and cfg["dpad_hat"] < joy.get_numhats():
-        x, y = joy.get_hat(cfg["dpad_hat"])
-    else:
-        db = cfg["dpad_botoes"]
-
-        def p(chave):
-            i = db.get(chave)
-            return i is not None and i < nb and bool(joy.get_button(i))
-        x = int(p("direita")) - int(p("esquerda"))
-        y = int(p("cima")) - int(p("baixo"))
+    x, y = ler_dpad(joy, cfg)
     virtual.directional_pad(DPAD[(x, y)])
     virtual.update()
 
@@ -207,6 +224,8 @@ class Motor(threading.Thread):
         self.base = None
         self._ultima_busca = 0.0
         self._ultimo_vivo = 0.0
+        self._ultimo_visual = 0.0
+        self.excluir = set()
 
     def emitir(self, *msg):
         try:
@@ -254,7 +273,8 @@ class Motor(threading.Thread):
             self.emitir("emulacao", False)
 
     # --- captura ("aperte o botão que quer mapear")
-    def iniciar_captura(self, tipo, chave):
+    def iniciar_captura(self, tipo, chave, excluir=()):
+        self.excluir = set(excluir)
         joy = self.joy
         if joy is None:
             return False
@@ -280,6 +300,8 @@ class Motor(threading.Thread):
             self.base["botoes"] = atual
         elif tipo == "eixo":
             for i in range(joy.get_numaxes()):
+                if i in self.excluir:
+                    continue
                 if i < len(self.base["eixos"]) and abs(joy.get_axis(i) - self.base["eixos"][i]) > 0.6:
                     achado = i
                     break
@@ -295,6 +317,9 @@ class Motor(threading.Thread):
     # --- teste ao vivo
     def ao_vivo(self, joy):
         agora = time.time()
+        if agora - self._ultimo_visual >= 0.04:
+            self._ultimo_visual = agora
+            self.emitir("visual", estado_visual(joy, self.cfg))
         if agora - self._ultimo_vivo < 0.1:
             return
         self._ultimo_vivo = agora
@@ -352,26 +377,27 @@ class Motor(threading.Thread):
 
 
 # ---------------------------------------------------------------- interface gráfica
-ROTULOS_BOTOES = [
-    ("CROSS", "X (Cross)"), ("CIRCLE", "Bola (Circle)"),
-    ("SQUARE", "Quadrado (Square)"), ("TRIANGLE", "Triângulo (Triangle)"),
-    ("L1", "L1"), ("R1", "R1"), ("L2", "L2 (se for botão)"), ("R2", "R2 (se for botão)"),
-    ("SHARE", "Share"), ("OPTIONS", "Options"),
-    ("L3", "L3 (clique no analógico esq.)"), ("R3", "R3 (clique no analógico dir.)"),
-    ("PS", "Botão PS"),
-]
-ROTULOS_EIXOS = [
-    ("lx", "Analógico esquerdo - horizontal"), ("ly", "Analógico esquerdo - vertical"),
-    ("rx", "Analógico direito - horizontal"), ("ry", "Analógico direito - vertical"),
-    ("l2", "L2 (gatilho analógico)"), ("r2", "R2 (gatilho analógico)"),
-]
-ROTULOS_DPAD = [("cima", "D-pad Cima"), ("baixo", "D-pad Baixo"),
-                ("esquerda", "D-pad Esquerda"), ("direita", "D-pad Direita")]
+BG, CORPO, BORDA, BASE = "#16181d", "#2a2d34", "#4a505c", "#3b3f48"
+DESTAQUE, HOVER, TXT, OKC, VAZIO = "#4fc3f7", "#ffd54f", "#c9cdd6", "#9ecbff", "#7a7f8a"
+
+BOTOES_SIMPLES = {
+    "CROSS": "X (Cross)", "CIRCLE": "Bola (Circle)", "SQUARE": "Quadrado (Square)",
+    "TRIANGLE": "Triângulo (Triangle)", "L1": "L1", "R1": "R1", "SHARE": "Share",
+    "OPTIONS": "Options", "PS": "Botão PS", "TOUCHPAD": "Touchpad (clique)",
+}
+PARTE_DO_EIXO = {"lx": "LSTICK", "ly": "LSTICK", "rx": "RSTICK", "ry": "RSTICK",
+                 "l2": "L2", "r2": "R2"}
 
 
 def iniciar_gui(minimizado=False):
     import tkinter as tk
     from tkinter import messagebox, ttk
+
+    def misturar(c1, c2, t):
+        t = max(0.0, min(1.0, t))
+        a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+        b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#%02x%02x%02x" % tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
     class App(tk.Tk):
         def __init__(self):
@@ -384,22 +410,28 @@ def iniciar_gui(minimizado=False):
             self.motor.ativo = bool(self.cfg.get("ativar_ao_abrir", True))
             self.emulando = False
             self.timer_captura = None
-            self.lbl = {}
-            self.var_inv = {}
+            self.sequencia = []
+            self.excluir = set()
+            self.parte_ativa = None
+            self.partes = {}
+            self.sticks = {}
+            self.dpad_rects = {}
+            self._vars_menu = []
             self._montar()
+            self._desenhar()
             self.atualizar_rotulos()
             self.atualizar_emu()
             self.motor.start()
             self.protocol("WM_DELETE_WINDOW", self.fechar)
-            self.after(50, self.processar_fila)
+            self.after(40, self.processar_fila)
             if minimizado:
                 self.iconify()
 
-        # ------------------------------------------------ montagem
+        # ------------------------------------------------ layout geral
         def _montar(self):
             pad = {"padx": 8, "pady": 4}
             topo = ttk.Frame(self)
-            topo.grid(row=0, column=0, columnspan=2, sticky="ew", **pad)
+            topo.grid(row=0, column=0, sticky="ew", **pad)
             ttk.Label(topo, text="Controle físico:").grid(row=0, column=0, sticky="w")
             self.var_ctrl = tk.StringVar(value="Procurando controle... (conecte o USB)")
             ttk.Label(topo, textvariable=self.var_ctrl).grid(row=0, column=1, sticky="w", padx=6)
@@ -409,40 +441,26 @@ def iniciar_gui(minimizado=False):
             self.btn_emu = ttk.Button(topo, command=self.alternar, width=34)
             self.btn_emu.grid(row=2, column=0, columnspan=2, sticky="w", pady=4)
             self.var_msg = tk.StringVar(
-                value="Para mapear: clique em Mapear e depois aperte/mova o controle físico.")
-            ttk.Label(topo, textvariable=self.var_msg, wraplength=700,
-                      foreground="#0b5394").grid(row=3, column=0, columnspan=2, sticky="w")
+                value="Clique numa parte do controle desenhado para mapear. "
+                      "Botão direito: mais opções.")
+            tk.Label(topo, textvariable=self.var_msg, wraplength=700, justify="left",
+                     fg="#0b5394", font=("Segoe UI", 10)).grid(row=3, column=0, columnspan=2, sticky="w")
 
-            # botões
-            fb = ttk.LabelFrame(self, text=" Botões ")
-            fb.grid(row=1, column=0, sticky="nsew", **pad)
-            for i, (nome, rot) in enumerate(ROTULOS_BOTOES):
-                self._linha(fb, i, "botao", nome, rot)
+            self.cv = tk.Canvas(self, width=720, height=470, bg=BG, highlightthickness=0)
+            self.cv.grid(row=1, column=0, **pad)
 
-            # direita
-            dir_ = ttk.Frame(self)
-            dir_.grid(row=1, column=1, sticky="nsew")
-            fe = ttk.LabelFrame(dir_, text=" Analógicos e gatilhos ")
-            fe.grid(row=0, column=0, sticky="ew", **pad)
-            for i, (chave, rot) in enumerate(ROTULOS_EIXOS):
-                self._linha(fe, i, "eixo", chave, rot, inverter=chave in self.cfg["inverter"])
-
-            fd = ttk.LabelFrame(dir_, text=" D-pad (setas) ")
-            fd.grid(row=1, column=0, sticky="ew", **pad)
-            self._linha(fd, 0, "hat", "dpad", "D-pad inteiro (hat)")
-            for i, (chave, rot) in enumerate(ROTULOS_DPAD):
-                self._linha(fd, i + 1, "dpad_botao", chave, rot + " (se for botão)")
-
-            fa = ttk.LabelFrame(dir_, text=" Ajustes ")
-            fa.grid(row=2, column=0, sticky="ew", **pad)
-            ttk.Label(fa, text="Zona morta dos analógicos:").grid(row=0, column=0, sticky="w")
+            baixo = ttk.Frame(self)
+            baixo.grid(row=2, column=0, sticky="ew", **pad)
+            fa = ttk.LabelFrame(baixo, text=" Ajustes ")
+            fa.grid(row=0, column=0, sticky="nw")
+            ttk.Label(fa, text="Zona morta dos analógicos:").grid(row=0, column=0, sticky="w", padx=4)
             self.var_zm = tk.StringVar(value="%.2f" % self.cfg["zona_morta"])
-            esc = ttk.Scale(fa, from_=0.0, to=0.4, length=140, command=self._mudou_zm)
+            esc = ttk.Scale(fa, from_=0.0, to=0.4, length=130, command=self._mudou_zm)
             esc.set(self.cfg["zona_morta"])
             esc.grid(row=0, column=1, padx=6)
             esc.bind("<ButtonRelease-1>", lambda e: salvar_config(self.cfg))
             ttk.Label(fa, textvariable=self.var_zm, width=5).grid(row=0, column=2)
-            ttk.Label(fa, text="Faixa dos gatilhos (L2/R2):").grid(row=1, column=0, sticky="w")
+            ttk.Label(fa, text="Faixa dos gatilhos (L2/R2):").grid(row=1, column=0, sticky="w", padx=4)
             self.var_faixa = tk.StringVar(value=self.cfg["faixa_gatilhos"])
             cb = ttk.Combobox(fa, textvariable=self.var_faixa, values=["-1a1", "0a1"],
                               width=6, state="readonly")
@@ -451,45 +469,165 @@ def iniciar_gui(minimizado=False):
             self.var_auto = tk.BooleanVar(value=self.cfg.get("ativar_ao_abrir", True))
             ttk.Checkbutton(fa, text="Ativar o controle virtual ao abrir o programa",
                             variable=self.var_auto, command=self._mudou_auto
-                            ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+                            ).grid(row=2, column=0, columnspan=3, sticky="w", padx=4, pady=(4, 2))
+            ttk.Button(fa, text="Restaurar padrão", command=self.restaurar
+                       ).grid(row=3, column=0, sticky="w", padx=4, pady=(2, 4))
 
-            # teste ao vivo
-            fv = ttk.LabelFrame(self, text=" Teste ao vivo (o que o controle físico está enviando) ")
-            fv.grid(row=2, column=0, columnspan=2, sticky="ew", **pad)
+            fv = ttk.LabelFrame(baixo, text=" Teste ao vivo (índices enviados pelo controle físico) ")
+            fv.grid(row=0, column=1, sticky="nw", padx=(10, 0))
             self.var_vivo = tk.StringVar(value="Botões: -\nEixos: -\nHat: -")
-            ttk.Label(fv, textvariable=self.var_vivo, font=("Consolas", 10),
-                      width=90, anchor="w", justify="left").grid(row=0, column=0, padx=6, pady=4)
-            ttk.Button(self, text="Restaurar padrão", command=self.restaurar
-                       ).grid(row=3, column=0, sticky="w", **pad)
+            ttk.Label(fv, textvariable=self.var_vivo, font=("Consolas", 10), width=48,
+                      anchor="w", justify="left").grid(row=0, column=0, padx=6, pady=4)
 
-        def _linha(self, pai, linha, tipo, chave, rotulo, inverter=False):
-            ttk.Label(pai, text=rotulo, width=30, anchor="w").grid(row=linha, column=0, sticky="w", pady=1, padx=4)
-            lbl = ttk.Label(pai, text="-", width=6, anchor="center", relief="groove")
-            lbl.grid(row=linha, column=1, padx=4)
-            self.lbl[(tipo, chave)] = lbl
-            ttk.Button(pai, text="Mapear", width=8,
-                       command=lambda: self.mapear(tipo, chave, rotulo)).grid(row=linha, column=2)
-            ttk.Button(pai, text="Limpar", width=7,
-                       command=lambda: self.limpar(tipo, chave)).grid(row=linha, column=3, padx=(2, 4))
-            if inverter:
-                v = tk.BooleanVar(value=self.cfg["inverter"].get(chave, False))
-                self.var_inv[chave] = v
-                ttk.Checkbutton(pai, text="Inverter", variable=v,
-                                command=lambda: self._mudou_inv(chave)).grid(row=linha, column=4, padx=(0, 4))
+        # ------------------------------------------------ desenho do DualShock 4
+        def _registrar(self, nome, shapes, badge_xy):
+            tag = "p:" + nome
+            b = self.cv.create_text(badge_xy[0], badge_xy[1], text="", fill=VAZIO,
+                                    font=("Segoe UI", 8), tags=(tag,))
+            self.partes[nome] = {"shapes": shapes, "badge": b}
+            self.cv.tag_bind(tag, "<Button-1>", lambda e, n=nome: self.clicou(n, e, False))
+            self.cv.tag_bind(tag, "<Button-3>", lambda e, n=nome: self.clicou(n, e, True))
+            self.cv.tag_bind(tag, "<Enter>", lambda e, n=nome: self.hover(n, True))
+            self.cv.tag_bind(tag, "<Leave>", lambda e, n=nome: self.hover(n, False))
 
-        # ------------------------------------------------ rótulos
+        def _ret(self, nome, x1, y1, x2, y2, texto, badge, fonte=("Segoe UI", 10, "bold")):
+            tag = "p:" + nome
+            s = self.cv.create_rectangle(x1, y1, x2, y2, fill=BASE, outline=BORDA, width=2, tags=(tag,))
+            self.cv.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=texto, fill=TXT,
+                                font=fonte, tags=(tag,))
+            self._registrar(nome, [s], badge)
+
+        def _circ(self, nome, cx, cy, r, simbolo, cor, badge, fonte=("Segoe UI Symbol", 15, "bold")):
+            tag = "p:" + nome
+            s = self.cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=BASE, outline=BORDA,
+                                    width=2, tags=(tag,))
+            self.cv.create_text(cx, cy, text=simbolo, fill=cor, font=fonte, tags=(tag,))
+            self._registrar(nome, [s], badge)
+
+        def _desenhar(self):
+            cv = self.cv
+            corpo = [(135, 160), (215, 135), (505, 135), (585, 160), (640, 250), (680, 370),
+                     (655, 430), (600, 430), (545, 365), (500, 335), (220, 335), (175, 365),
+                     (120, 430), (65, 430), (40, 370), (80, 250)]
+            cv.create_polygon(corpo, smooth=True, fill=CORPO, outline=BORDA, width=2)
+
+            self._ret("L2", 145, 50, 235, 100, "L2", (112, 75))
+            self._ret("R2", 485, 50, 575, 100, "R2", (608, 75))
+            self._ret("L1", 125, 108, 245, 132, "L1", (95, 120))
+            self._ret("R1", 475, 108, 595, 132, "R1", (625, 120))
+
+            self._ret("TOUCHPAD", 268, 150, 452, 238, "TOUCHPAD", (360, 225), ("Segoe UI", 9))
+            self._ret("SHARE", 230, 165, 252, 200, "", (241, 152))
+            self._ret("OPTIONS", 468, 165, 490, 200, "", (479, 152))
+            cv.create_text(241, 212, text="SHARE", fill=VAZIO, font=("Segoe UI", 7))
+            cv.create_text(479, 212, text="OPTIONS", fill=VAZIO, font=("Segoe UI", 7))
+            self._circ("PS", 360, 290, 15, "PS", TXT, (360, 318), ("Segoe UI", 9, "bold"))
+
+            # D-pad
+            tag = "p:DPAD"
+            retas = {"cima": (153, 177, 177, 203), "baixo": (153, 227, 177, 253),
+                     "esquerda": (127, 203, 153, 227), "direita": (177, 203, 203, 227),
+                     "centro": (153, 203, 177, 227)}
+            ids = []
+            for k, (x1, y1, x2, y2) in retas.items():
+                i = cv.create_rectangle(x1, y1, x2, y2, fill=BASE, outline=BORDA, width=2, tags=(tag,))
+                ids.append(i)
+                if k != "centro":
+                    self.dpad_rects[k] = i
+            self._registrar("DPAD", ids, (165, 270))
+
+            # botões de ação
+            self._circ("TRIANGLE", 555, 175, 19, "△", "#4cc9a0", (555, 148))
+            self._circ("CIRCLE", 595, 215, 19, "○", "#ef6a7c", (634, 215))
+            self._circ("CROSS", 555, 255, 19, "✕", "#6c9bff", (555, 287))
+            self._circ("SQUARE", 515, 215, 19, "□", "#e59ad3", (476, 215))
+
+            # analógicos
+            for nome, cx, cy in (("LSTICK", 255, 290), ("RSTICK", 465, 290)):
+                tag = "p:" + nome
+                base = cv.create_oval(cx - 38, cy - 38, cx + 38, cy + 38, fill="#202329",
+                                      outline=BORDA, width=2, tags=(tag,))
+                dot = cv.create_oval(cx - 22, cy - 22, cx + 22, cy + 22, fill=BASE,
+                                     outline=BORDA, width=2, tags=(tag,))
+                self.sticks[nome] = (cx, cy, dot)
+                self._registrar(nome, [base, dot], (cx, cy + 58))
+
+            cv.create_text(360, 458, fill=VAZIO, font=("Segoe UI", 9),
+                           text="Clique numa parte para mapear  ·  botão direito: opções  ·  "
+                                "as partes acendem quando você aperta o controle físico")
+
+        # ------------------------------------------------ destaque e rótulos
+        def hover(self, nome, entrou):
+            self.cv.config(cursor="hand2" if entrou else "")
+            if nome == self.parte_ativa:
+                return
+            for s in self.partes[nome]["shapes"]:
+                self.cv.itemconfig(s, outline=HOVER if entrou else BORDA)
+
+        def marcar_ativa(self, nome):
+            if self.parte_ativa:
+                for s in self.partes[self.parte_ativa]["shapes"]:
+                    self.cv.itemconfig(s, outline=BORDA, width=2)
+            self.parte_ativa = nome
+            if nome:
+                for s in self.partes[nome]["shapes"]:
+                    self.cv.itemconfig(s, outline=HOVER, width=4)
+
+        def _idx_botao(self, nome):
+            return ",".join(str(i) for i in sorted(
+                int(k) for k, v in self.cfg["botoes"].items() if v == nome))
+
+        def texto_parte(self, nome):
+            c = self.cfg
+            if nome in BOTOES_SIMPLES:
+                return self._idx_botao(nome)
+            if nome in ("L2", "R2"):
+                p = []
+                b = self._idx_botao(nome)
+                e = c["eixos"].get(nome.lower())
+                if b:
+                    p.append("botão " + b)
+                if e is not None:
+                    p.append("eixo %d" % e)
+                return " / ".join(p)
+            if nome == "DPAD":
+                if c["dpad_hat"] is not None:
+                    return "hat %d" % c["dpad_hat"]
+                if any(v is not None for v in c["dpad_botoes"].values()):
+                    return "botões " + "/".join(str(c["dpad_botoes"][k]) if c["dpad_botoes"][k] is not None
+                                                else "-" for k in ("cima", "baixo", "esquerda", "direita"))
+                return ""
+            p = "l" if nome == "LSTICK" else "r"
+            h, v = c["eixos"].get(p + "x"), c["eixos"].get(p + "y")
+            partes = []
+            if h is not None or v is not None:
+                partes.append("H:%s V:%s" % ("-" if h is None else h, "-" if v is None else v))
+            b3 = self._idx_botao("L3" if p == "l" else "R3")
+            if b3:
+                partes.append(("L3:" if p == "l" else "R3:") + b3)
+            return "  ".join(partes)
+
         def atualizar_rotulos(self):
-            for nome, _ in ROTULOS_BOTOES:
-                idx = sorted(int(k) for k, v in self.cfg["botoes"].items() if v == nome)
-                self.lbl[("botao", nome)].config(text=", ".join(map(str, idx)) or "-")
-            for chave, _ in ROTULOS_EIXOS:
-                v = self.cfg["eixos"].get(chave)
-                self.lbl[("eixo", chave)].config(text="-" if v is None else str(v))
-            h = self.cfg["dpad_hat"]
-            self.lbl[("hat", "dpad")].config(text="-" if h is None else str(h))
-            for chave, _ in ROTULOS_DPAD:
-                v = self.cfg["dpad_botoes"].get(chave)
-                self.lbl[("dpad_botao", chave)].config(text="-" if v is None else str(v))
+            for nome, d in self.partes.items():
+                t = self.texto_parte(nome)
+                self.cv.itemconfig(d["badge"], text=t or "não mapeado", fill=OKC if t else VAZIO)
+
+        def atualizar_visual(self, est):
+            ativos = est["botoes"]
+            for nome in BOTOES_SIMPLES:
+                self.cv.itemconfig(self.partes[nome]["shapes"][0],
+                                   fill=DESTAQUE if nome in ativos else BASE)
+            self.cv.itemconfig(self.partes["L2"]["shapes"][0], fill=misturar(BASE, DESTAQUE, est["l2"]))
+            self.cv.itemconfig(self.partes["R2"]["shapes"][0], fill=misturar(BASE, DESTAQUE, est["r2"]))
+            x, y = est["dpad"]
+            ligados = {"cima": y > 0, "baixo": y < 0, "esquerda": x < 0, "direita": x > 0}
+            for k, i in self.dpad_rects.items():
+                self.cv.itemconfig(i, fill=DESTAQUE if ligados[k] else BASE)
+            for nome, (cx, cy, dot) in self.sticks.items():
+                p = "l" if nome == "LSTICK" else "r"
+                dx, dy = est[p + "x"] * 14, est[p + "y"] * 14
+                self.cv.coords(dot, cx + dx - 22, cy + dy - 22, cx + dx + 22, cy + dy + 22)
+                self.cv.itemconfig(dot, fill=DESTAQUE if ("L3" if p == "l" else "R3") in ativos else BASE)
 
         def atualizar_emu(self):
             if self.motor.ativo and self.emulando:
@@ -505,19 +643,87 @@ def iniciar_gui(minimizado=False):
                 self.lbl_emu.config(fg="#5f6368")
                 self.btn_emu.config(text="Ativar controle PS4 virtual")
 
-        # ------------------------------------------------ ações
-        def alternar(self):
-            self.motor.ativo = not self.motor.ativo
-            self.atualizar_emu()
+        # ------------------------------------------------ cliques e menus
+        def popup(self, menu, ev):
+            try:
+                menu.tk_popup(ev.x_root, ev.y_root)
+            finally:
+                menu.grab_release()
 
-        def mapear(self, tipo, chave, rotulo):
+        def clicou(self, nome, ev, direito):
+            if self.parte_ativa and self.timer_captura is None:
+                self.marcar_ativa(None)
+            menu = tk.Menu(self, tearoff=0)
+            if nome in BOTOES_SIMPLES:
+                rot = BOTOES_SIMPLES[nome]
+                seq = [("botao", nome, "Aperte no controle físico o botão que será: %s" % rot)]
+                if not direito:
+                    self.iniciar_sequencia(seq)
+                    return
+                menu.add_command(label="Mapear %s" % rot, command=lambda: self.iniciar_sequencia(seq))
+                menu.add_command(label="Limpar", command=lambda: self.limpar("botao", nome))
+            elif nome in ("L2", "R2"):
+                chave = nome.lower()
+                menu.add_command(label="Mapear como botão (aperte o gatilho)", command=lambda: self.iniciar_sequencia(
+                    [("botao", nome, "Aperte o gatilho %s no controle físico" % nome)]))
+                menu.add_command(label="Mapear como gatilho analógico (puxe até o fim)", command=lambda: self.iniciar_sequencia(
+                    [("eixo", chave, "Puxe o gatilho %s até o fim" % nome)]))
+                menu.add_separator()
+                menu.add_command(label="Limpar botão", command=lambda: self.limpar("botao", nome))
+                menu.add_command(label="Limpar eixo", command=lambda: self.limpar("eixo", chave))
+            elif nome == "DPAD":
+                menu.add_command(label="Mapear D-pad inteiro (hat)", command=lambda: self.iniciar_sequencia(
+                    [("hat", "dpad", "Aperte uma direção do D-pad no controle físico")]))
+                menu.add_command(label="Mapear as 4 direções como botões", command=lambda: self.iniciar_sequencia(
+                    [("dpad_botao", k, "Aperte no controle físico: D-pad %s" % k.upper())
+                     for k in ("cima", "baixo", "esquerda", "direita")]))
+                menu.add_separator()
+                menu.add_command(label="Limpar D-pad", command=self.limpar_dpad)
+            else:  # analógicos
+                p = "l" if nome == "LSTICK" else "r"
+                lado = "ESQUERDO" if p == "l" else "DIREITO"
+                menu.add_command(label="Mapear os eixos (horizontal e vertical)", command=lambda: self.iniciar_sequencia([
+                    ("eixo", p + "x", "Analógico %s: mova só para os LADOS" % lado),
+                    ("eixo", p + "y", "Analógico %s: mova só para CIMA e BAIXO" % lado)]))
+                b3 = "L3" if p == "l" else "R3"
+                menu.add_command(label="Mapear o clique (%s)" % b3, command=lambda: self.iniciar_sequencia(
+                    [("botao", b3, "Aperte (clique) o analógico %s" % lado)]))
+                menu.add_separator()
+                for eixo, rot in ((p + "x", "Inverter horizontal"), (p + "y", "Inverter vertical")):
+                    var = tk.BooleanVar(value=self.cfg["inverter"].get(eixo, False))
+                    self._vars_menu.append(var)
+                    menu.add_checkbutton(label=rot, variable=var,
+                                         command=lambda e=eixo, v=var: self._set_inv(e, v.get()))
+                menu.add_separator()
+                menu.add_command(label="Limpar analógico", command=lambda: self.limpar_stick(p))
+            self.popup(menu, ev)
+
+        # ------------------------------------------------ captura
+        def iniciar_sequencia(self, lista):
             self.cancelar_timer()
-            if not self.motor.iniciar_captura(tipo, chave):
+            self.sequencia = list(lista)
+            self.excluir = set()
+            self.proximo_passo()
+
+        def proximo_passo(self):
+            if not self.sequencia:
+                self.excluir = set()
+                return
+            tipo, chave, instrucao = self.sequencia.pop(0)
+            if not self.motor.iniciar_captura(tipo, chave, excluir=self.excluir):
+                self.sequencia = []
                 messagebox.showinfo("Controle PS4", "Conecte o controle físico primeiro.")
                 return
-            acao = "mova o D-pad" if tipo == "hat" else (
-                "mova o eixo/gatilho" if tipo == "eixo" else "aperte o botão")
-            self.var_msg.set("Agora %s no controle físico para: %s  (10 s)" % (acao, rotulo))
+            if tipo in ("botao",) and chave in ("L3", "R3"):
+                parte = "LSTICK" if chave == "L3" else "RSTICK"
+            elif tipo == "eixo":
+                parte = PARTE_DO_EIXO[chave]
+            elif tipo in ("hat", "dpad_botao"):
+                parte = "DPAD"
+            else:
+                parte = chave
+            self.marcar_ativa(parte)
+            self.var_msg.set(instrucao + "   (10 s)")
             self.timer_captura = self.after(10000, self.timeout_captura)
 
         def cancelar_timer(self):
@@ -528,29 +734,24 @@ def iniciar_gui(minimizado=False):
         def timeout_captura(self):
             self.timer_captura = None
             self.motor.cancelar_captura()
-            self.var_msg.set("Tempo esgotado. Clique em Mapear para tentar de novo.")
-
-        def limpar(self, tipo, chave):
-            if tipo == "botao":
-                for k in [k for k, v in self.cfg["botoes"].items() if v == chave]:
-                    del self.cfg["botoes"][k]
-            elif tipo == "eixo":
-                self.cfg["eixos"][chave] = None
-            elif tipo == "dpad_botao":
-                self.cfg["dpad_botoes"][chave] = None
-            elif tipo == "hat":
-                self.cfg["dpad_hat"] = None
-            salvar_config(self.cfg)
-            self.atualizar_rotulos()
+            self.sequencia = []
+            self.excluir = set()
+            self.marcar_ativa(None)
+            self.var_msg.set("Tempo esgotado. Clique de novo na parte do controle para mapear.")
 
         def aplicar_captura(self, tipo, chave, idx):
             self.cancelar_timer()
+            aviso = ""
             if tipo == "botao":
+                anterior = self.cfg["botoes"].get(str(idx))
+                if anterior and anterior != chave:
+                    aviso = " (esse botão era %s)" % anterior
                 for k in [k for k, v in self.cfg["botoes"].items() if v == chave]:
                     del self.cfg["botoes"][k]
                 self.cfg["botoes"][str(idx)] = chave
             elif tipo == "eixo":
                 self.cfg["eixos"][chave] = idx
+                self.excluir.add(idx)
             elif tipo == "hat":
                 self.cfg["dpad_hat"] = idx
             elif tipo == "dpad_botao":
@@ -558,7 +759,38 @@ def iniciar_gui(minimizado=False):
                 self.cfg["dpad_hat"] = None   # D-pad por botões substitui o hat
             salvar_config(self.cfg)
             self.atualizar_rotulos()
-            self.var_msg.set("Mapeado! (índice %d). Salvo automaticamente." % idx)
+            self.marcar_ativa(None)
+            self.var_msg.set("Mapeado! (índice %d)%s. Salvo automaticamente." % (idx, aviso))
+            if self.sequencia:
+                self.after(450, self.proximo_passo)
+            else:
+                self.excluir = set()
+
+        # ------------------------------------------------ limpar / ajustes
+        def limpar(self, tipo, chave):
+            if tipo == "botao":
+                for k in [k for k, v in self.cfg["botoes"].items() if v == chave]:
+                    del self.cfg["botoes"][k]
+            elif tipo == "eixo":
+                self.cfg["eixos"][chave] = None
+            salvar_config(self.cfg)
+            self.atualizar_rotulos()
+
+        def limpar_dpad(self):
+            self.cfg["dpad_hat"] = None
+            for k in self.cfg["dpad_botoes"]:
+                self.cfg["dpad_botoes"][k] = None
+            salvar_config(self.cfg)
+            self.atualizar_rotulos()
+
+        def limpar_stick(self, p):
+            self.cfg["eixos"][p + "x"] = None
+            self.cfg["eixos"][p + "y"] = None
+            self.limpar("botao", "L3" if p == "l" else "R3")
+
+        def alternar(self):
+            self.motor.ativo = not self.motor.ativo
+            self.atualizar_emu()
 
         def restaurar(self):
             if messagebox.askyesno("Restaurar padrão", "Voltar todos os mapeamentos ao padrão?"):
@@ -566,13 +798,11 @@ def iniciar_gui(minimizado=False):
                 self.cfg.update(json.loads(json.dumps(CONFIG_PADRAO)))
                 salvar_config(self.cfg)
                 self.atualizar_rotulos()
-                for k, v in self.var_inv.items():
-                    v.set(self.cfg["inverter"][k])
                 self.var_faixa.set(self.cfg["faixa_gatilhos"])
                 self.var_msg.set("Configuração restaurada.")
 
-        def _mudou_inv(self, chave):
-            self.cfg["inverter"][chave] = bool(self.var_inv[chave].get())
+        def _set_inv(self, eixo, valor):
+            self.cfg["inverter"][eixo] = bool(valor)
             salvar_config(self.cfg)
 
         def _mudou_zm(self, valor):
@@ -589,13 +819,16 @@ def iniciar_gui(minimizado=False):
 
         # ------------------------------------------------ mensagens da thread
         def processar_fila(self):
+            ultimo_visual = None
             while True:
                 try:
                     msg = self.fila.get_nowait()
                 except queue.Empty:
                     break
                 tipo = msg[0]
-                if tipo == "status":
+                if tipo == "visual":
+                    ultimo_visual = msg[1]
+                elif tipo == "status":
                     self.var_ctrl.set(msg[1] or "Nenhum controle encontrado (conecte o USB)")
                 elif tipo == "ao_vivo":
                     self.var_vivo.set(msg[1])
@@ -609,7 +842,9 @@ def iniciar_gui(minimizado=False):
                 elif tipo == "erro":
                     self.atualizar_emu()
                     messagebox.showerror("Controle PS4", msg[1])
-            self.after(50, self.processar_fila)
+            if ultimo_visual is not None:
+                self.atualizar_visual(ultimo_visual)
+            self.after(40, self.processar_fila)
 
         def fechar(self):
             self.motor.parar = True
