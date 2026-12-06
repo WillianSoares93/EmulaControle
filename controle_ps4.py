@@ -1,6 +1,7 @@
 """
 Emulador de Controles (Windows): transforma controles USB genéricos em controles
-virtuais de Xbox 360 ou DualShock 4 (PS4), com vários controles ao mesmo tempo.
+virtuais (perfis PS2, PS3, PS4, PS5, Xbox, Xbox 360, Xbox One e Series S), com
+vários controles ao mesmo tempo. O Windows enxerga DualShock 4 ou Xbox 360 (XInput).
 
 Requisitos (rodando pelo código-fonte):
   1. Driver ViGEmBus instalado
@@ -118,7 +119,7 @@ def carregar_config():
         cfg["controles"] = [novo_slot(1)]
     for i, sc in enumerate(cfg["controles"]):
         completar(sc, SLOT_PADRAO)
-        if sc.get("tipo") not in ("ds4", "x360"):
+        if sc.get("tipo") not in TIPOS:
             sc["tipo"] = "ds4"
     salvar_config(cfg)
     return cfg
@@ -228,20 +229,49 @@ ROTULOS_DS4 = {
     "SHARE": "Share", "OPTIONS": "Options", "PS": "Botão PS", "TOUCHPAD": "Touchpad (clique)",
     "L3": "L3", "R3": "R3",
 }
+ROTULOS_PS5 = dict(ROTULOS_DS4, SHARE="Create")
+ROTULOS_PS3 = dict(ROTULOS_DS4, SHARE="Select", OPTIONS="Start")
+ROTULOS_PS2 = dict(ROTULOS_PS3)
 ROTULOS_X360 = {
     "CROSS": "A", "CIRCLE": "B", "SQUARE": "X", "TRIANGLE": "Y",
     "L1": "LB", "R1": "RB", "L2": "LT", "R2": "RT",
     "SHARE": "Back", "OPTIONS": "Start", "PS": "Guide (botão Xbox)",
     "L3": "L3", "R3": "R3",
 }
+ROTULOS_XONE = dict(ROTULOS_X360, SHARE="View", OPTIONS="Menu", PS="Botão Xbox")
+ROTULOS_XBOX = dict(ROTULOS_X360, L1="White", R1="Black")
 
-# Para criar um novo tipo: adicione uma entrada aqui (e uma função desenhar_<tipo> na GUI).
-TIPOS = {
-    "ds4": {"nome": "DualShock 4 (PS4)", "curto": "PS4", "criar": lambda: vg.VDS4Gamepad(),
-            "enviar": enviar_ds4, "rotulos": ROTULOS_DS4},
-    "x360": {"nome": "Xbox 360", "curto": "Xbox 360", "criar": lambda: vg.VX360Gamepad(),
-             "enviar": enviar_x360, "rotulos": ROTULOS_X360},
+# Os dois "tipos reais" que o driver ViGEmBus consegue criar no Windows:
+FAMILIAS = {
+    "ds4": {"nome": "DualShock 4", "criar": lambda: vg.VDS4Gamepad(), "enviar": enviar_ds4},
+    "x360": {"nome": "Xbox 360 (XInput)", "criar": lambda: vg.VX360Gamepad(), "enviar": enviar_x360},
 }
+
+# Perfis: cada console tem desenho, nomes de botões e regras próprias, mas usa uma das
+# famílias acima. "sem" = botões que esse console não tem (são ignorados).
+# Para criar um perfil novo: adicione aqui e um método _desenhar_<desenho> na interface.
+TIPOS = {
+    "ps2": {"nome": "PlayStation 2 (DualShock 2)", "curto": "PS2", "familia": "ds4",
+            "rotulos": ROTULOS_PS2, "sem": {"PS", "TOUCHPAD"}, "desenho": "ps2"},
+    "ps3": {"nome": "PlayStation 3 (DualShock 3)", "curto": "PS3", "familia": "ds4",
+            "rotulos": ROTULOS_PS3, "sem": {"TOUCHPAD"}, "desenho": "ps3"},
+    "ds4": {"nome": "PlayStation 4 (DualShock 4)", "curto": "PS4", "familia": "ds4",
+            "rotulos": ROTULOS_DS4, "sem": set(), "desenho": "ds4"},
+    "ps5": {"nome": "PlayStation 5 (DualSense)", "curto": "PS5", "familia": "ds4",
+            "rotulos": ROTULOS_PS5, "sem": set(), "desenho": "ps5"},
+    "xbox": {"nome": "Xbox (original)", "curto": "Xbox", "familia": "x360",
+             "rotulos": ROTULOS_XBOX, "sem": {"PS", "TOUCHPAD"}, "desenho": "xbox"},
+    "x360": {"nome": "Xbox 360", "curto": "Xbox 360", "familia": "x360",
+             "rotulos": ROTULOS_X360, "sem": {"TOUCHPAD"}, "desenho": "x360"},
+    "xone": {"nome": "Xbox One", "curto": "Xbox One", "familia": "x360",
+             "rotulos": ROTULOS_XONE, "sem": {"TOUCHPAD"}, "desenho": "xone"},
+    "xseries": {"nome": "Xbox Series S", "curto": "Series S", "familia": "x360",
+                "rotulos": ROTULOS_XONE, "sem": {"TOUCHPAD"}, "desenho": "xseries"},
+}
+
+
+def familia_de(sc):
+    return TIPOS.get(sc.get("tipo"), TIPOS["ds4"])["familia"]
 
 
 # ---------------------------------------------------------------- leitura do controle físico
@@ -286,6 +316,7 @@ def ler_estado(joy, sc):
     botoes = {int(k): v.upper() for k, v in sc["botoes"].items()}
     nb = joy.get_numbuttons()
     ativos = {nome for i, nome in botoes.items() if i < nb and joy.get_button(i)}
+    ativos -= TIPOS.get(sc.get("tipo"), TIPOS["ds4"])["sem"]
     eixos, inv, zm = sc["eixos"], sc["inverter"], sc["zona_morta"]
     est = {"botoes": ativos, "dpad": ler_dpad(joy, sc)}
     for k in ("lx", "ly", "rx", "ry"):
@@ -347,10 +378,10 @@ class Slot:
 
     # --- controle virtual
     def ligar_virtual(self):
-        tipo = self.sc["tipo"] if self.sc["tipo"] in TIPOS else "ds4"
+        familia = familia_de(self.sc)
         try:
-            self.virtual = TIPOS[tipo]["criar"]()
-            self.tipo_virtual = tipo
+            self.virtual = FAMILIAS[familia]["criar"]()
+            self.tipo_virtual = familia
             self.emitir("emulacao", True)
         except Exception as e:  # driver ausente, etc.
             self.virtual = None
@@ -431,7 +462,7 @@ class Slot:
     # --- um ciclo de leitura/escrita
     def ciclo(self):
         sc = self.sc
-        if not self.ativo or (self.virtual is not None and self.tipo_virtual != sc["tipo"]):
+        if not self.ativo or (self.virtual is not None and self.tipo_virtual != familia_de(sc)):
             self.desligar_virtual()
         if self.joy is None:
             if self.virtual is not None:   # controle físico saiu: solta tudo
@@ -447,7 +478,7 @@ class Slot:
             if self.virtual is None:
                 self.ligar_virtual()
             if self.virtual is not None:
-                TIPOS[self.tipo_virtual]["enviar"](self.virtual, est)
+                FAMILIAS[self.tipo_virtual]["enviar"](self.virtual, est)
         self.ao_vivo(joy, est)
 
 
@@ -635,7 +666,7 @@ def iniciar_gui(minimizado=False):
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
             self.cv.delete("all")
-            getattr(self, "_desenhar_" + self.sc["tipo"])()
+            getattr(self, "_desenhar_" + TIPOS[self.sc["tipo"]]["desenho"])()
             self.atualizar_rotulos()
 
         def _registrar(self, nome, shapes, badge_xy):
@@ -691,12 +722,13 @@ def iniciar_gui(minimizado=False):
                                 text="Clique numa parte para mapear  ·  botão direito: opções  ·  "
                                      "as partes acendem quando você aperta o controle físico")
 
-        def _desenhar_ds4(self):
+        def _desenhar_ds4(self, ps5=False):
             cv = self.cv
             corpo = [(135, 160), (215, 135), (505, 135), (585, 160), (640, 250), (680, 370),
                      (655, 430), (600, 430), (545, 365), (500, 335), (220, 335), (175, 365),
                      (120, 430), (65, 430), (40, 370), (80, 250)]
-            cv.create_polygon(corpo, smooth=True, fill=CORPO, outline=BORDA, width=2)
+            cv.create_polygon(corpo, smooth=True, fill=("#3a3f4a" if ps5 else CORPO),
+                              outline=BORDA, width=2)
             self._ret("L2", 145, 50, 235, 100, "L2", (112, 75))
             self._ret("R2", 485, 50, 575, 100, "R2", (608, 75))
             self._ret("L1", 125, 108, 245, 132, "L1", (95, 120))
@@ -704,7 +736,7 @@ def iniciar_gui(minimizado=False):
             self._ret("TOUCHPAD", 268, 150, 452, 238, "TOUCHPAD", (360, 225), ("Segoe UI", 9))
             self._ret("SHARE", 230, 165, 252, 200, "", (241, 152))
             self._ret("OPTIONS", 468, 165, 490, 200, "", (479, 152))
-            cv.create_text(241, 212, text="SHARE", fill=VAZIO, font=("Segoe UI", 7))
+            cv.create_text(241, 212, text=("CREATE" if ps5 else "SHARE"), fill=VAZIO, font=("Segoe UI", 7))
             cv.create_text(479, 212, text="OPTIONS", fill=VAZIO, font=("Segoe UI", 7))
             self._circ("PS", 360, 290, 15, "PS", TXT, (360, 318), ("Segoe UI", 9, "bold"))
             self._dpad(165, 215, (165, 270))
@@ -716,18 +748,53 @@ def iniciar_gui(minimizado=False):
             self._stick("RSTICK", 465, 290, (465, 348))
             self._dica()
 
-        def _desenhar_x360(self):
+        def _desenhar_ps5(self):
+            self._desenhar_ds4(ps5=True)
+
+        def _desenhar_ps2(self):
+            self._desenhar_ps23(ps3=False)
+
+        def _desenhar_ps3(self):
+            self._desenhar_ps23(ps3=True)
+
+        def _desenhar_ps23(self, ps3):
+            cv = self.cv
+            corpo = [(130, 165), (215, 140), (505, 140), (590, 165), (640, 250), (678, 365),
+                     (655, 430), (600, 432), (548, 365), (500, 338), (220, 338), (172, 365),
+                     (120, 432), (65, 430), (42, 365), (80, 250)]
+            cv.create_polygon(corpo, smooth=True, fill=CORPO, outline=BORDA, width=2)
+            self._ret("L2", 145, 50, 235, 100, "L2", (112, 75))
+            self._ret("R2", 485, 50, 575, 100, "R2", (608, 75))
+            self._ret("L1", 125, 108, 245, 132, "L1", (95, 120))
+            self._ret("R1", 475, 108, 595, 132, "R1", (625, 120))
+            self._ret("SHARE", 320, 180, 344, 196, "", (332, 166))
+            self._ret("OPTIONS", 376, 180, 400, 196, "", (388, 166))
+            cv.create_text(332, 208, text="SELECT", fill=VAZIO, font=("Segoe UI", 7))
+            cv.create_text(388, 208, text="START", fill=VAZIO, font=("Segoe UI", 7))
+            if ps3:
+                self._circ("PS", 360, 235, 13, "PS", TXT, (360, 260), ("Segoe UI", 8, "bold"))
+            self._dpad(165, 215, (165, 270))
+            self._circ("TRIANGLE", 555, 175, 19, "△", "#4cc9a0", (555, 148))
+            self._circ("CIRCLE", 595, 215, 19, "○", "#ef6a7c", (634, 215))
+            self._circ("CROSS", 555, 255, 19, "✕", "#6c9bff", (555, 287))
+            self._circ("SQUARE", 515, 215, 19, "□", "#e59ad3", (476, 215))
+            self._stick("LSTICK", 270, 300, (270, 358))
+            self._stick("RSTICK", 450, 300, (450, 358))
+            self._dica()
+
+        def _desenhar_x360(self, moderno=False, cor=CORPO):
             cv = self.cv
             corpo = [(130, 150), (210, 125), (510, 125), (590, 150), (650, 260), (675, 370),
                      (650, 430), (600, 420), (540, 350), (480, 320), (240, 320), (180, 350),
                      (120, 420), (70, 430), (45, 370), (70, 260)]
-            cv.create_polygon(corpo, smooth=True, fill=CORPO, outline=BORDA, width=2)
+            cv.create_polygon(corpo, smooth=True, fill=cor, outline=BORDA, width=2)
             self._ret("L2", 140, 50, 235, 100, "LT", (112, 75))
             self._ret("R2", 485, 50, 580, 100, "RT", (608, 75))
             self._ret("L1", 125, 108, 250, 130, "LB", (95, 120))
             self._ret("R1", 470, 108, 595, 130, "RB", (625, 120))
             self._circ("PS", 360, 175, 17, "X", "#6fd36f", (360, 148), ("Segoe UI", 11, "bold"))
-            self._circ("SHARE", 315, 210, 11, "◂", TXT, (315, 236), ("Segoe UI Symbol", 9, "bold"))
+            self._circ("SHARE", 315, 210, 11, "▭" if moderno else "◂", TXT, (315, 236),
+                       ("Segoe UI Symbol", 9, "bold"))
             self._circ("OPTIONS", 405, 210, 11, "≡", TXT, (405, 236), ("Segoe UI Symbol", 9, "bold"))
             self._stick("LSTICK", 185, 200, (185, 258))
             self._dpad(265, 275, (265, 328))
@@ -736,6 +803,35 @@ def iniciar_gui(minimizado=False):
             self._circ("CROSS", 535, 238, 19, "A", "#6fd36f", (535, 271), ("Segoe UI", 13, "bold"))
             self._circ("SQUARE", 497, 200, 19, "X", "#5d9cff", (458, 200), ("Segoe UI", 13, "bold"))
             self._stick("RSTICK", 455, 275, (455, 333))
+            self._dica()
+
+        def _desenhar_xone(self):
+            self._desenhar_x360(moderno=True)
+
+        def _desenhar_xseries(self):
+            self._desenhar_x360(moderno=True, cor="#3a3f4a")
+
+        def _desenhar_xbox(self):
+            cv = self.cv
+            corpo = [(110, 150), (200, 125), (520, 125), (610, 150), (660, 260), (680, 370),
+                     (650, 430), (600, 420), (545, 350), (480, 320), (240, 320), (175, 350),
+                     (120, 420), (70, 430), (40, 370), (60, 260)]
+            cv.create_polygon(corpo, smooth=True, fill=CORPO, outline=BORDA, width=2)
+            self._ret("L2", 140, 50, 235, 100, "LT", (112, 75))
+            self._ret("R2", 485, 50, 580, 100, "RT", (608, 75))
+            cv.create_oval(342, 142, 378, 178, fill="#1f6b2a", outline=BORDA, width=2)
+            cv.create_text(360, 160, text="X", fill="#9be27a", font=("Segoe UI", 12, "bold"))
+            self._circ("SHARE", 320, 205, 11, "◂", TXT, (320, 230), ("Segoe UI Symbol", 9, "bold"))
+            self._circ("OPTIONS", 400, 205, 11, "≡", TXT, (400, 230), ("Segoe UI Symbol", 9, "bold"))
+            self._stick("LSTICK", 185, 195, (185, 253))
+            self._dpad(265, 275, (265, 328))
+            self._circ("TRIANGLE", 540, 142, 17, "Y", "#f2c744", (540, 118), ("Segoe UI", 12, "bold"))
+            self._circ("CIRCLE", 578, 180, 17, "B", "#ef6a5a", (614, 180), ("Segoe UI", 12, "bold"))
+            self._circ("CROSS", 540, 218, 17, "A", "#6fd36f", (490, 232), ("Segoe UI", 12, "bold"))
+            self._circ("SQUARE", 502, 180, 17, "X", "#5d9cff", (462, 180), ("Segoe UI", 12, "bold"))
+            self._circ("L1", 520, 268, 12, "W", TXT, (520, 292), ("Segoe UI", 8, "bold"))
+            self._circ("R1", 565, 268, 12, "Bk", TXT, (565, 292), ("Segoe UI", 8, "bold"))
+            self._stick("RSTICK", 455, 285, (455, 343))
             self._dica()
 
         # ------------------------------------------------ destaque e rótulos
@@ -815,8 +911,8 @@ def iniciar_gui(minimizado=False):
 
         def atualizar_emu(self):
             if self.slot.ativo and self.emulando:
-                self.var_emu.set("● ATIVO - o Windows enxerga um controle %s" %
-                                 TIPOS[self.sc["tipo"]]["nome"])
+                self.var_emu.set("● ATIVO - o Windows enxerga: %s" %
+                                 FAMILIAS[familia_de(self.sc)]["nome"])
                 self.lbl_emu.config(fg="#188038")
                 self.btn_emu.config(text="Desativar este controle virtual")
             elif self.slot.ativo:
