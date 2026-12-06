@@ -1,5 +1,5 @@
 ; Inno Setup 6 - instala o ControlePS4 + driver ViGEmBus
-#define AppNome "Controle PS4 Virtual"
+#define AppNome "Emulador de Controles"
 #define AppVersao "1.0"
 #define AppExe "controle_ps4.exe"
 #define ViGEm "ViGEmBus_1.22.0_x64_x86_arm64.exe"
@@ -31,15 +31,15 @@ Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "redist\{#ViGEm}"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: PrecisaViGEm
 
 [Icons]
-Name: "{group}\Controle PS4 Virtual"; Filename: "{app}\{#AppExe}"
+Name: "{group}\Emulador de Controles"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Controle PS4"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
-Name: "{commonstartup}\Controle PS4"; Filename: "{app}\{#AppExe}"; Parameters: "--minimizado"; Tasks: autostart
+Name: "{autodesktop}\Emulador de Controles"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{commonstartup}\Emulador de Controles"; Filename: "{app}\{#AppExe}"; Parameters: "--minimizado"; Tasks: autostart
 
 [Run]
 ; Instala o driver em modo silencioso, só se ainda não existir
 Filename: "{tmp}\{#ViGEm}"; Parameters: "/exenoui /qn /norestart"; StatusMsg: "Instalando o driver ViGEmBus..."; Flags: waituntilterminated; Check: PrecisaViGEm
-Filename: "{app}\{#AppExe}"; Description: "Abrir o Controle PS4 Virtual agora"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "Abrir o Emulador de Controles agora"; Flags: postinstall nowait skipifsilent
 
 [Code]
 function PrecisaViGEm: Boolean;
