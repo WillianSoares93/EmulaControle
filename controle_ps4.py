@@ -558,6 +558,96 @@ class Motor(threading.Thread):
                 slot.desligar_virtual()
 
 
+# ---------------------------------------------------------------- silhuetas dos controles
+def _catmull(pts, passos=8):
+    """Curva suave FECHADA que passa pelos pontos (Catmull-Rom) -> lista plana x,y,x,y..."""
+    n = len(pts)
+    out = []
+    for i in range(n):
+        p0, p1, p2, p3 = pts[i - 1], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]
+        for k in range(passos):
+            t = k / passos
+            t2, t3 = t * t, t * t * t
+            for j in (0, 1):
+                out.append(0.5 * (2 * p1[j] + (p2[j] - p0[j]) * t
+                                  + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2
+                                  + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * t3))
+    return out
+
+
+def _curva_aberta(pts, passos=8):
+    """Curva suave ABERTA (para linhas decorativas)."""
+    ext = [pts[0]] + list(pts) + [pts[-1]]
+    out = []
+    for i in range(1, len(ext) - 2):
+        p0, p1, p2, p3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
+        for k in range(passos):
+            t = k / passos
+            t2, t3 = t * t, t * t * t
+            for j in (0, 1):
+                out.append(0.5 * (2 * p1[j] + (p2[j] - p0[j]) * t
+                                  + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2
+                                  + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * t3))
+    out.extend(ext[-1])
+    return out
+
+
+def _espelhar(meia, cx=360):
+    """Metade esquerda (do topo ao fundo, no centro) -> contorno completo."""
+    return list(meia) + [(2 * cx - x, y) for x, y in reversed(meia) if x != cx]
+
+
+def _esp(pts, cx=360):
+    return [(2 * cx - x, y) for x, y in pts]
+
+
+def _encolher(flat, fator, centro=(360, 235)):
+    return [centro[i % 2] + (v - centro[i % 2]) * fator for i, v in enumerate(flat)]
+
+
+# Metade esquerda de cada silhueta (vista de cima), do centro-topo ao centro-fundo.
+CORPOS = {
+    # DualShock 4: ombros largos, empunhaduras inclinadas para fora
+    "ds4": [(360, 134), (300, 132), (240, 124), (185, 126), (135, 146), (95, 185), (62, 250),
+            (40, 325), (30, 392), (36, 432), (62, 448), (98, 440), (128, 408), (155, 368),
+            (190, 346), (250, 340), (305, 342), (360, 344)],
+    # DualSense: mais largo e arredondado, empunhaduras grossas
+    "ps5": [(360, 128), (290, 124), (215, 118), (150, 130), (100, 165), (62, 235), (40, 320),
+            (30, 388), (42, 432), (80, 446), (114, 428), (140, 388), (170, 350), (215, 336),
+            (285, 332), (360, 334)],
+    # DualShock 2: topo reto, empunhaduras longas e quase verticais
+    "ps2": [(360, 140), (300, 140), (230, 134), (165, 140), (118, 160), (88, 200), (66, 260),
+            (50, 335), (42, 400), (48, 438), (78, 448), (108, 430), (128, 392), (150, 358),
+            (185, 346), (250, 342), (310, 346), (360, 350)],
+    # DualShock 3: mais fino que o DS2
+    "ps3": [(360, 140), (300, 140), (232, 134), (170, 140), (125, 160), (95, 200), (75, 262),
+            (62, 335), (55, 398), (60, 436), (88, 446), (116, 430), (134, 392), (155, 360),
+            (190, 348), (250, 344), (310, 348), (360, 352)],
+    # Xbox 360: empunhaduras bojudas, fundo côncavo
+    "x360": [(360, 126), (300, 126), (235, 120), (170, 124), (118, 142), (78, 180), (48, 245),
+             (30, 320), (26, 385), (38, 430), (72, 448), (110, 432), (138, 392), (165, 356),
+             (205, 334), (265, 326), (320, 326), (360, 327)],
+    # Xbox One / Series: mais compacto e anguloso
+    "xone": [(360, 126), (300, 124), (235, 118), (170, 122), (122, 140), (84, 180), (56, 245),
+             (40, 320), (36, 385), (46, 428), (78, 444), (112, 430), (140, 392), (166, 358),
+             (205, 338), (265, 330), (320, 330), (360, 331)],
+    # Xbox original ("S"): grande, ombros largos
+    "xbox": [(360, 124), (280, 122), (200, 126), (140, 142), (95, 178), (60, 240), (38, 320),
+             (30, 390), (45, 435), (85, 440), (120, 410), (145, 365), (190, 332), (260, 322),
+             (320, 320), (360, 320)],
+}
+# painel preto central do DualSense
+PS5_PAINEL = [(360, 138), (300, 140), (268, 150), (256, 200), (246, 250), (212, 282), (205, 312),
+              (232, 334), (290, 340), (360, 342)]
+# gatilhos (L2/LT) e ombros (L1/LB); o lado direito é o espelho
+L2_DS = [(125, 96), (133, 68), (165, 50), (212, 46), (244, 60), (246, 98), (190, 100)]
+L1_DS = [(110, 154), (120, 126), (158, 111), (214, 108), (254, 116), (256, 132), (212, 130),
+         (160, 140), (132, 160)]
+L2_XB = [(118, 98), (128, 66), (165, 46), (218, 44), (244, 62), (244, 100), (180, 102)]
+L1_XB = [(104, 150), (116, 122), (160, 106), (230, 104), (262, 112), (262, 130), (214, 128),
+         (160, 138), (134, 158)]
+
+
 # ---------------------------------------------------------------- interface gráfica
 BG, CORPO, BORDA, BASE = "#16181d", "#2a2d34", "#4a505c", "#3b3f48"
 DESTAQUE, HOVER, TXT, OKC, VAZIO = "#4fc3f7", "#ffd54f", "#c9cdd6", "#9ecbff", "#7a7f8a"
@@ -591,6 +681,7 @@ def iniciar_gui(minimizado=False):
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
             self._vars_menu = []
             self.dispositivos = []
+            self.cor_leg = VAZIO
             self._montar()
             self.redesenhar()
             self.atualizar_emu()
@@ -666,14 +757,18 @@ def iniciar_gui(minimizado=False):
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
             self.cv.delete("all")
+            self.cor_leg = VAZIO
             getattr(self, "_desenhar_" + TIPOS[self.sc["tipo"]]["desenho"])()
             self.atualizar_rotulos()
+            self.cv.tag_raise("badge")
 
         def _registrar(self, nome, shapes, badge_xy):
             tag = "p:" + nome
+            fundo = self.cv.create_rectangle(0, 0, 0, 0, fill="#101216", outline=BORDA,
+                                             width=1, tags=(tag, "badge"))
             b = self.cv.create_text(badge_xy[0], badge_xy[1], text="", fill=VAZIO,
-                                    font=("Segoe UI", 8), tags=(tag,))
-            self.partes[nome] = {"shapes": shapes, "badge": b}
+                                    font=("Segoe UI", 8), tags=(tag, "badge"))
+            self.partes[nome] = {"shapes": shapes, "badge": b, "fundo": fundo}
             self.cv.tag_bind(tag, "<Button-1>", lambda e, n=nome: self.clicou(n, e, False))
             self.cv.tag_bind(tag, "<Button-3>", lambda e, n=nome: self.clicou(n, e, True))
             self.cv.tag_bind(tag, "<Enter>", lambda e, n=nome: self.hover(n, True))
@@ -695,6 +790,7 @@ def iniciar_gui(minimizado=False):
 
         def _dpad(self, cx, cy, badge):
             tag = "p:DPAD"
+            self._recesso(cx, cy, 50)
             retas = {"cima": (cx - 12, cy - 38, cx + 12, cy - 12),
                      "baixo": (cx - 12, cy + 12, cx + 12, cy + 38),
                      "esquerda": (cx - 38, cy - 12, cx - 12, cy + 12),
@@ -710,6 +806,7 @@ def iniciar_gui(minimizado=False):
 
         def _stick(self, nome, cx, cy, badge):
             tag = "p:" + nome
+            self._recesso(cx, cy, 45)
             base = self.cv.create_oval(cx - 38, cy - 38, cx + 38, cy + 38, fill="#202329",
                                        outline=BORDA, width=2, tags=(tag,))
             dot = self.cv.create_oval(cx - 22, cy - 22, cx + 22, cy + 22, fill=BASE,
@@ -722,34 +819,90 @@ def iniciar_gui(minimizado=False):
                                 text="Clique numa parte para mapear  ·  botão direito: opções  ·  "
                                      "as partes acendem quando você aperta o controle físico")
 
-        def _desenhar_ds4(self, ps5=False):
-            cv = self.cv
-            corpo = [(135, 160), (215, 135), (505, 135), (585, 160), (640, 250), (680, 370),
-                     (655, 430), (600, 430), (545, 365), (500, 335), (220, 335), (175, 365),
-                     (120, 430), (65, 430), (40, 370), (80, 250)]
-            cv.create_polygon(corpo, smooth=True, fill=("#3a3f4a" if ps5 else CORPO),
-                              outline=BORDA, width=2)
-            self._ret("L2", 145, 50, 235, 100, "L2", (112, 75))
-            self._ret("R2", 485, 50, 575, 100, "R2", (608, 75))
-            self._ret("L1", 125, 108, 245, 132, "L1", (95, 120))
-            self._ret("R1", 475, 108, 595, 132, "R1", (625, 120))
-            self._ret("TOUCHPAD", 268, 150, 452, 238, "TOUCHPAD", (360, 225), ("Segoe UI", 9))
-            self._ret("SHARE", 230, 165, 252, 200, "", (241, 152))
-            self._ret("OPTIONS", 468, 165, 490, 200, "", (479, 152))
-            cv.create_text(241, 212, text=("CREATE" if ps5 else "SHARE"), fill=VAZIO, font=("Segoe UI", 7))
-            cv.create_text(479, 212, text="OPTIONS", fill=VAZIO, font=("Segoe UI", 7))
-            self._circ("PS", 360, 290, 15, "PS", TXT, (360, 318), ("Segoe UI", 9, "bold"))
-            self._dpad(165, 215, (165, 270))
+        # ---- peças de apoio
+        def _corpo(self, forma, cor=CORPO, realce="#32363f", claro=False):
+            flat = _catmull(_espelhar(CORPOS[forma]), 8)
+            self.cv.create_polygon(flat, fill=cor, outline=BORDA, width=2)
+            self.cv.create_polygon(_encolher(flat, 0.955), fill=realce, outline="")
+            self.cor_leg = "#4b515c" if claro else VAZIO
+
+        def _recesso(self, cx, cy, r):
+            self.cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#1d2025",
+                                outline="#3a3f48", width=1)
+
+        def _poli(self, nome, pts, texto, badge, fonte=("Segoe UI", 10, "bold"), passos=6):
+            tag = "p:" + nome
+            s = self.cv.create_polygon(_catmull(pts, passos), fill=BASE, outline=BORDA,
+                                       width=2, tags=(tag,))
+            if texto:
+                cx = sum(x for x, _ in pts) / len(pts)
+                cy = sum(y for _, y in pts) / len(pts)
+                self.cv.create_text(cx, cy, text=texto, fill=TXT, font=fonte, tags=(tag,))
+            self._registrar(nome, [s], badge)
+
+        def _gatilhos(self, l2, l1, nomes=("L2", "R2", "L1", "R1")):
+            self._poli("L2", l2, nomes[0], (112, 75))
+            self._poli("R2", _esp(l2), nomes[1], (608, 75))
+            self._poli("L1", l1, nomes[2], (88, 126))
+            self._poli("R1", _esp(l1), nomes[3], (632, 126))
+
+        def _faces_sony(self):
+            self._recesso(555, 215, 58)
             self._circ("TRIANGLE", 555, 175, 19, "△", "#4cc9a0", (555, 148))
             self._circ("CIRCLE", 595, 215, 19, "○", "#ef6a7c", (634, 215))
             self._circ("CROSS", 555, 255, 19, "✕", "#6c9bff", (555, 287))
-            self._circ("SQUARE", 515, 215, 19, "□", "#e59ad3", (476, 215))
+            self._circ("SQUARE", 515, 215, 19, "□", "#e59ad3", (468, 244))
+
+        def _comandos_sony(self, ps5):
+            cv = self.cv
+            self._poli("TOUCHPAD", [(270, 144), (450, 144), (460, 236), (260, 236)], "TOUCHPAD",
+                       (360, 225), ("Segoe UI", 9))
+            self._ret("SHARE", 230, 165, 252, 200, "", (241, 152))
+            self._ret("OPTIONS", 468, 165, 490, 200, "", (479, 152))
+            cv.create_text(241, 212, text=("CREATE" if ps5 else "SHARE"), fill=self.cor_leg,
+                           font=("Segoe UI", 7))
+            cv.create_text(479, 212, text="OPTIONS", fill=self.cor_leg, font=("Segoe UI", 7))
+            self._circ("PS", 360, 290, 15, "PS", TXT, (360, 318), ("Segoe UI", 9, "bold"))
+            self._dpad(165, 215, (165, 270))
+            self._faces_sony()
             self._stick("LSTICK", 255, 290, (255, 348))
             self._stick("RSTICK", 465, 290, (465, 348))
+
+        # ---- PlayStation
+        def _desenhar_ds4(self):
+            self._corpo("ds4")
+            self.cv.create_rectangle(312, 127, 408, 135, fill="#3b82f6", outline="")  # barra de luz
+            self._gatilhos(L2_DS, L1_DS)
+            self._comandos_sony(ps5=False)
             self._dica()
 
         def _desenhar_ps5(self):
-            self._desenhar_ds4(ps5=True)
+            self._corpo("ps5", cor="#e6e8ee", realce="#f4f5f8", claro=True)
+            self.cv.create_polygon(_catmull(_espelhar(PS5_PAINEL), 8), fill="#16181d",
+                                   outline="#2a2d34", width=2)
+            for lado in (1, -1):   # "asas" azuis ao redor do touchpad
+                pts = [(305, 139), (274, 141), (253, 151), (243, 163)]
+                pts = pts if lado == 1 else _esp(pts)
+                self.cv.create_line(_curva_aberta(pts, 6), fill="#4f8cff", width=3)
+            self._gatilhos(L2_DS, L1_DS)
+            self._comandos_sony(ps5=True)
+            self._dica()
+
+        def _desenhar_ps23(self, ps3):
+            cv = self.cv
+            self._corpo("ps3" if ps3 else "ps2", cor="#23252b", realce="#2b2e35")
+            self._gatilhos(L2_DS, L1_DS)
+            self._ret("SHARE", 320, 180, 344, 196, "", (332, 166))
+            self._ret("OPTIONS", 376, 180, 400, 196, "", (388, 166))
+            cv.create_text(332, 208, text="SELECT", fill=self.cor_leg, font=("Segoe UI", 7))
+            cv.create_text(388, 208, text="START", fill=self.cor_leg, font=("Segoe UI", 7))
+            if ps3:
+                self._circ("PS", 360, 235, 13, "PS", TXT, (360, 260), ("Segoe UI", 8, "bold"))
+            self._dpad(165, 215, (165, 270))
+            self._faces_sony()
+            self._stick("LSTICK", 270, 305, (270, 362))
+            self._stick("RSTICK", 450, 305, (450, 362))
+            self._dica()
 
         def _desenhar_ps2(self):
             self._desenhar_ps23(ps3=False)
@@ -757,48 +910,23 @@ def iniciar_gui(minimizado=False):
         def _desenhar_ps3(self):
             self._desenhar_ps23(ps3=True)
 
-        def _desenhar_ps23(self, ps3):
+        # ---- Xbox
+        def _desenhar_x360(self, moderno=False, claro=False):
             cv = self.cv
-            corpo = [(130, 165), (215, 140), (505, 140), (590, 165), (640, 250), (678, 365),
-                     (655, 430), (600, 432), (548, 365), (500, 338), (220, 338), (172, 365),
-                     (120, 432), (65, 430), (42, 365), (80, 250)]
-            cv.create_polygon(corpo, smooth=True, fill=CORPO, outline=BORDA, width=2)
-            self._ret("L2", 145, 50, 235, 100, "L2", (112, 75))
-            self._ret("R2", 485, 50, 575, 100, "R2", (608, 75))
-            self._ret("L1", 125, 108, 245, 132, "L1", (95, 120))
-            self._ret("R1", 475, 108, 595, 132, "R1", (625, 120))
-            self._ret("SHARE", 320, 180, 344, 196, "", (332, 166))
-            self._ret("OPTIONS", 376, 180, 400, 196, "", (388, 166))
-            cv.create_text(332, 208, text="SELECT", fill=VAZIO, font=("Segoe UI", 7))
-            cv.create_text(388, 208, text="START", fill=VAZIO, font=("Segoe UI", 7))
-            if ps3:
-                self._circ("PS", 360, 235, 13, "PS", TXT, (360, 260), ("Segoe UI", 8, "bold"))
-            self._dpad(165, 215, (165, 270))
-            self._circ("TRIANGLE", 555, 175, 19, "△", "#4cc9a0", (555, 148))
-            self._circ("CIRCLE", 595, 215, 19, "○", "#ef6a7c", (634, 215))
-            self._circ("CROSS", 555, 255, 19, "✕", "#6c9bff", (555, 287))
-            self._circ("SQUARE", 515, 215, 19, "□", "#e59ad3", (476, 215))
-            self._stick("LSTICK", 270, 300, (270, 358))
-            self._stick("RSTICK", 450, 300, (450, 358))
-            self._dica()
-
-        def _desenhar_x360(self, moderno=False, cor=CORPO):
-            cv = self.cv
-            corpo = [(130, 150), (210, 125), (510, 125), (590, 150), (650, 260), (675, 370),
-                     (650, 430), (600, 420), (540, 350), (480, 320), (240, 320), (180, 350),
-                     (120, 420), (70, 430), (45, 370), (70, 260)]
-            cv.create_polygon(corpo, smooth=True, fill=cor, outline=BORDA, width=2)
-            self._ret("L2", 140, 50, 235, 100, "LT", (112, 75))
-            self._ret("R2", 485, 50, 580, 100, "RT", (608, 75))
-            self._ret("L1", 125, 108, 250, 130, "LB", (95, 120))
-            self._ret("R1", 470, 108, 595, 130, "RB", (625, 120))
-            self._circ("PS", 360, 175, 17, "X", "#6fd36f", (360, 148), ("Segoe UI", 11, "bold"))
+            self._corpo("xone" if moderno else "x360",
+                        cor=("#e6e8ee" if claro else CORPO),
+                        realce=("#f4f5f8" if claro else "#32363f"), claro=claro)
+            self._gatilhos(L2_XB, L1_XB, ("LT", "RT", "LB", "RB"))
+            if not moderno:   # anel verde do Xbox 360
+                cv.create_oval(336, 151, 384, 199, outline="#6fd36f", width=3)
+            self._circ("PS", 360, 175, 17, "X", ("#2a2d34" if claro else "#6fd36f"),
+                       (360, 148), ("Segoe UI", 11, "bold"))
             self._circ("SHARE", 315, 210, 11, "▭" if moderno else "◂", TXT, (315, 236),
                        ("Segoe UI Symbol", 9, "bold"))
             self._circ("OPTIONS", 405, 210, 11, "≡", TXT, (405, 236), ("Segoe UI Symbol", 9, "bold"))
             self._stick("LSTICK", 185, 200, (185, 258))
             self._dpad(265, 275, (265, 328))
-            self._circ("TRIANGLE", 535, 162, 19, "Y", "#f2c744", (535, 135), ("Segoe UI", 13, "bold"))
+            self._circ("TRIANGLE", 535, 162, 19, "Y", "#f2c744", (578, 148), ("Segoe UI", 13, "bold"))
             self._circ("CIRCLE", 573, 200, 19, "B", "#ef6a5a", (612, 200), ("Segoe UI", 13, "bold"))
             self._circ("CROSS", 535, 238, 19, "A", "#6fd36f", (535, 271), ("Segoe UI", 13, "bold"))
             self._circ("SQUARE", 497, 200, 19, "X", "#5d9cff", (458, 200), ("Segoe UI", 13, "bold"))
@@ -809,18 +937,15 @@ def iniciar_gui(minimizado=False):
             self._desenhar_x360(moderno=True)
 
         def _desenhar_xseries(self):
-            self._desenhar_x360(moderno=True, cor="#3a3f4a")
+            self._desenhar_x360(moderno=True, claro=True)
 
         def _desenhar_xbox(self):
             cv = self.cv
-            corpo = [(110, 150), (200, 125), (520, 125), (610, 150), (660, 260), (680, 370),
-                     (650, 430), (600, 420), (545, 350), (480, 320), (240, 320), (175, 350),
-                     (120, 420), (70, 430), (40, 370), (60, 260)]
-            cv.create_polygon(corpo, smooth=True, fill=CORPO, outline=BORDA, width=2)
-            self._ret("L2", 140, 50, 235, 100, "LT", (112, 75))
-            self._ret("R2", 485, 50, 580, 100, "RT", (608, 75))
-            cv.create_oval(342, 142, 378, 178, fill="#1f6b2a", outline=BORDA, width=2)
-            cv.create_text(360, 160, text="X", fill="#9be27a", font=("Segoe UI", 12, "bold"))
+            self._corpo("xbox")
+            self._poli("L2", L2_XB, "LT", (112, 75))
+            self._poli("R2", _esp(L2_XB), "RT", (608, 75))
+            cv.create_oval(336, 136, 384, 184, fill="#1f6b2a", outline="#6fd36f", width=3)
+            cv.create_text(360, 160, text="X", fill="#b6f09a", font=("Segoe UI", 14, "bold"))
             self._circ("SHARE", 320, 205, 11, "◂", TXT, (320, 230), ("Segoe UI Symbol", 9, "bold"))
             self._circ("OPTIONS", 400, 205, 11, "≡", TXT, (400, 230), ("Segoe UI Symbol", 9, "bold"))
             self._stick("LSTICK", 185, 195, (185, 253))
@@ -890,6 +1015,9 @@ def iniciar_gui(minimizado=False):
             for nome, d in self.partes.items():
                 t = self.texto_parte(nome)
                 self.cv.itemconfig(d["badge"], text=t or "não mapeado", fill=OKC if t else VAZIO)
+                caixa = self.cv.bbox(d["badge"])
+                if caixa:
+                    self.cv.coords(d["fundo"], caixa[0] - 4, caixa[1] - 1, caixa[2] + 4, caixa[3] + 1)
 
         def atualizar_visual(self, est):
             ativos = est["botoes"]
