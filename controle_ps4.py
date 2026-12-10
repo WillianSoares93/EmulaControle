@@ -601,6 +601,24 @@ def _esp(pts, cx=360):
     return [(2 * cx - x, y) for x, y in pts]
 
 
+def _ponto_em_poligono(x, y, pts):
+    dentro = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-9) + xi:
+            dentro = not dentro
+        j = i
+    return dentro
+
+
+def caminho_asset(nome):
+    """Pasta 'assets' ao lado do programa (ou dentro do .exe, quando instalado)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "assets", nome)
+
+
 def _encolher(flat, fator, centro=(360, 235)):
     return [centro[i % 2] + (v - centro[i % 2]) * fator for i, v in enumerate(flat)]
 
@@ -624,6 +642,14 @@ _PS2_L1 = [(84, 53), (86, 40), (150, 40), (154, 53)]
 _PS2_LEG = "#8d929b"
 _PS2 = {
     "bbox": (24, 15, 453, 284), "corpo": PS2_CONTORNO,
+    # foto real (assets/ps2.png): quando existir, é usada no lugar do desenho.
+    # "badges" = onde ficam os rótulos de índice sobre a foto (nas unidades da foto).
+    "foto": "ps2.png",
+    "badges": {"L2": (44, 24), "L1": (42, 46), "R2": (457, 24), "R1": (459, 46),
+               "DPAD": (100, 180), "TRIANGLE": (440, 62), "CIRCLE": (464, 128),
+               "CROSS": (386, 178), "SQUARE": (318, 88),
+               "LSTICK": (181, 238), "RSTICK": (320, 238),
+               "SHARE": (207, 99), "OPTIONS": (293, 99)},
     "cor": "#1b1c20", "realce": "#222428", "claro": False,
     "placas": [(_rr(60, 66, 172, 166, 22), "#25272c", "#3a3c42"),
                (_rr(329, 66, 441, 166, 22), "#25272c", "#3a3c42")],
@@ -641,7 +667,7 @@ _PS2 = {
     "pequenos": [{"nome": "SHARE", "forma": "ret", "x": 207, "y": 117, "w": 21, "h": 12},
                  {"nome": "OPTIONS", "forma": "ret", "x": 293, "y": 117, "w": 21, "h": 12}],
 }
-_PS3 = dict(_PS2, cor="#16171a", realce="#1e2024",
+_PS3 = dict(_PS2, foto=None, badges={}, cor="#16171a", realce="#1e2024",
             decor=[("texto", 250.5, 82, "SIXAXIS", 11, "#9a9fa8", True)],
             decor2=[("texto", 209, 133, "SELECT", 9, _PS2_LEG, False),
                     ("texto", 292, 133, "START", 9, _PS2_LEG, False)],
@@ -796,6 +822,12 @@ def iniciar_gui(minimizado=False):
             self.dispositivos = []
             self.cor_leg = VAZIO
             self.fundo_escuro = False
+            self.modo_imagem = False
+            self.hotspots = []
+            self.hover_nome = None
+            self.pressionados = set()
+            self._badges_ov = {}
+            self._img = None
             self._montar()
             self.redesenhar()
             self.atualizar_emu()
@@ -837,6 +869,10 @@ def iniciar_gui(minimizado=False):
 
             self.cv = tk.Canvas(self, width=720, height=470, bg=BG, highlightthickness=0)
             self.cv.grid(row=1, column=0, **pad)
+            self.cv.bind("<Button-1>", lambda e: self._cv_clique(e, False))
+            self.cv.bind("<Button-3>", lambda e: self._cv_clique(e, True))
+            self.cv.bind("<Motion>", self._cv_mover)
+            self.cv.bind("<Leave>", lambda e: self._cv_mover(None))
 
             baixo = ttk.Frame(self)
             baixo.grid(row=2, column=0, sticky="ew", **pad)
@@ -870,23 +906,83 @@ def iniciar_gui(minimizado=False):
             self.sequencia = []
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
+            self.hotspots, self.hover_nome, self.pressionados = [], None, set()
+            self.modo_imagem = False
             self.cv.delete("all")
             self.cor_leg = VAZIO
             self._desenhar_spec(SPECS[TIPOS[self.sc["tipo"]]["desenho"]])
             self.atualizar_rotulos()
             self.cv.tag_raise("badge")
 
-        def _registrar(self, nome, shapes, badge_xy):
+        def _registrar(self, nome, shapes, badge_xy, geom=None):
             tag = "p:" + nome
+            if nome in self._badges_ov:
+                badge_xy = self._badges_ov[nome]
             fundo = self.cv.create_rectangle(0, 0, 0, 0, fill="#101216", outline=BORDA,
                                              width=1, tags=(tag, "badge"))
             b = self.cv.create_text(badge_xy[0], badge_xy[1], text="", fill=VAZIO,
                                     font=("Segoe UI", 8), tags=(tag, "badge"))
             self.partes[nome] = {"shapes": shapes, "badge": b, "fundo": fundo}
+            if self.modo_imagem:      # na foto o clique é detectado por geometria
+                self.hotspots.append((nome, geom or []))
+                return
             self.cv.tag_bind(tag, "<Button-1>", lambda e, n=nome: self.clicou(n, e, False))
             self.cv.tag_bind(tag, "<Button-3>", lambda e, n=nome: self.clicou(n, e, True))
             self.cv.tag_bind(tag, "<Enter>", lambda e, n=nome: self.hover(n, True))
             self.cv.tag_bind(tag, "<Leave>", lambda e, n=nome: self.hover(n, False))
+
+        # ---- modo foto: detecção de clique e contornos que acendem
+        def _hit(self, x, y):
+            for nome, geoms in reversed(self.hotspots):
+                for g in geoms:
+                    if g[0] == "circ" and (x - g[1]) ** 2 + (y - g[2]) ** 2 <= g[3] ** 2:
+                        return nome
+                    if g[0] == "rect" and g[1] <= x <= g[3] and g[2] <= y <= g[4]:
+                        return nome
+                    if g[0] == "poly" and _ponto_em_poligono(x, y, g[1]):
+                        return nome
+            return None
+
+        def _cv_clique(self, ev, direito):
+            if not self.modo_imagem:
+                return
+            nome = self._hit(ev.x, ev.y)
+            if nome:
+                self.clicou(nome, ev, direito)
+
+        def _cv_mover(self, ev):
+            if not self.modo_imagem:
+                return
+            nome = self._hit(ev.x, ev.y) if ev is not None else None
+            if nome != self.hover_nome:
+                antigo, self.hover_nome = self.hover_nome, nome
+                for n in (antigo, nome):
+                    if n:
+                        self._ring_aplicar(n)
+                self.cv.config(cursor="hand2" if nome else "")
+
+        def _ring_aplicar(self, nome):
+            d = self.partes.get(nome)
+            if not d:
+                return
+            if nome == self.parte_ativa:
+                est = ("normal", HOVER, 4)
+            elif nome == self.hover_nome:
+                est = ("normal", HOVER, 3)
+            elif nome in self.pressionados:
+                est = ("normal", DESTAQUE, 4)
+            else:
+                est = ("hidden", HOVER, 3)
+            for sh in d["shapes"]:
+                self.cv.itemconfig(sh, state=est[0], outline=est[1], width=est[2])
+
+        def _anel(self, tipo, *c):
+            kw = dict(fill="", outline=HOVER, width=3, state="hidden")
+            if tipo == "circ":
+                return self.cv.create_oval(c[0] - c[2], c[1] - c[2], c[0] + c[2], c[1] + c[2], **kw)
+            if tipo == "rect":
+                return self.cv.create_rectangle(*c, **kw)
+            return self.cv.create_polygon(c[0], **kw)
 
         # ---- conversão das unidades do desenho para a tela
         def _escala(self, bbox):
@@ -956,19 +1052,22 @@ def iniciar_gui(minimizado=False):
         def _spec_poli(self, nome, pts, texto, alt):
             tag = "p:" + nome
             cpts = [self.T(x, y) for x, y in pts]
-            shp = self.cv.create_polygon(_catmull(cpts, 6), fill=BASE, outline=BORDA, width=2, tags=(tag,))
-            cx = sum(x for x, _ in cpts) / len(cpts)
-            cy = sum(y for _, y in cpts) / len(cpts)
-            if texto:
-                self.cv.create_text(cx, cy, text=texto, fill=TXT, font=self.F(alt), tags=(tag,))
             xs = [x for x, _ in cpts]
             ys = [y for _, y in cpts]
+            cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
             if nome in ("L1", "L2"):
                 bad = (min(xs) - 34, cy)
             elif nome in ("R1", "R2"):
                 bad = (max(xs) + 34, cy)
             else:
                 bad = (cx, max(ys) - 13)
+            if self.modo_imagem:
+                shp = self._anel("poly", [c for pt in cpts for c in pt])
+                self._registrar(nome, [shp], bad, [("poly", cpts)])
+                return
+            shp = self.cv.create_polygon(_catmull(cpts, 6), fill=BASE, outline=BORDA, width=2, tags=(tag,))
+            if texto:
+                self.cv.create_text(cx, cy, text=texto, fill=TXT, font=self.F(alt), tags=(tag,))
             self._registrar(nome, [shp], bad)
 
         def _spec_pequeno(self, p):
@@ -977,29 +1076,51 @@ def iniciar_gui(minimizado=False):
             cx, cy = self.T(p["x"], p["y"])
             if p["forma"] == "ret":
                 w2, h2 = self.R(p["w"]) / 2, self.R(p["h"]) / 2
+                bad = (cx, cy - h2 - 12)
+                if self.modo_imagem:
+                    shp = self._anel("rect", cx - w2 - 3, cy - h2 - 3, cx + w2 + 3, cy + h2 + 3)
+                    self._registrar(nome, [shp], bad, [("rect", cx - w2 - 4, cy - h2 - 4, cx + w2 + 4, cy + h2 + 4)])
+                    return
                 shp = self.cv.create_rectangle(cx - w2, cy - h2, cx + w2, cy + h2, fill=BASE,
                                                outline=BORDA, width=2, tags=(tag,))
-                bad = (cx, cy - h2 - 12)
             else:
                 rr = self.R(p["r"])
+                bad = (cx, cy + rr + 12)
+                if self.modo_imagem:
+                    shp = self._anel("circ", cx, cy, rr + 3)
+                    self._registrar(nome, [shp], bad, [("circ", cx, cy, rr + 4)])
+                    return
                 shp = self.cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=BASE,
                                           outline=BORDA, width=2, tags=(tag,))
                 self.cv.create_text(cx, cy, text=p.get("texto", ""), fill=p.get("cor", TXT),
                                     font=self.F(p["r"] * 1.1, "bold", "Segoe UI Symbol"), tags=(tag,))
-                bad = (cx, cy + rr + 12)
             self._registrar(nome, [shp], bad)
 
         def _spec_dpad(self, d):
             tag = "p:DPAD"
             x, y, a, e = d["x"], d["y"], d["arm"], d["esp"]
-            if d.get("rec"):
-                cx, cy = self.T(x, y)
-                self._recesso(cx, cy, self.R(d["rec"]))
             retas = {"cima": (x - e / 2, y - a, x + e / 2, y - e / 2),
                      "baixo": (x - e / 2, y + e / 2, x + e / 2, y + a),
                      "esquerda": (x - a, y - e / 2, x - e / 2, y + e / 2),
                      "direita": (x + e / 2, y - e / 2, x + a, y + e / 2),
                      "centro": (x - e / 2, y - e / 2, x + e / 2, y + e / 2)}
+            cx, cy = self.T(x, y)
+            bad = (cx, cy + self.R(max(d.get("rec", 0), d.get("baixo", a))) + 12)
+            if self.modo_imagem:
+                q1, r1 = self.T(x - a, y - a)
+                q2, r2 = self.T(x + a, y + a)
+                anel = self._anel("rect", q1, r1, q2, r2)
+                for k, (x1, y1, x2, y2) in retas.items():
+                    if k != "centro":
+                        i1, j1 = self.T(x1, y1)
+                        i2, j2 = self.T(x2, y2)
+                        i = self._anel("rect", i1, j1, i2, j2)
+                        self.cv.itemconfig(i, outline=DESTAQUE)
+                        self.dpad_rects[k] = i
+                self._registrar("DPAD", [anel], bad, [("rect", q1, r1, q2, r2)])
+                return
+            if d.get("rec"):
+                self._recesso(cx, cy, self.R(d["rec"]))
             ids = []
             for k, (x1, y1, x2, y2) in retas.items():
                 a1, b1 = self.T(x1, y1)
@@ -1008,12 +1129,11 @@ def iniciar_gui(minimizado=False):
                 ids.append(i)
                 if k != "centro":
                     self.dpad_rects[k] = i
-            cx, cy = self.T(x, y)
-            self._registrar("DPAD", ids, (cx, cy + self.R(max(d.get("rec", 0), d.get("baixo", a))) + 12))
+            self._registrar("DPAD", ids, bad)
 
         def _spec_faces(self, f):
             x, y, dx, dy, r = f["x"], f["y"], f["dx"], f["dy"], f["r"]
-            if f.get("rec"):
+            if f.get("rec") and not self.modo_imagem:
                 cx, cy = self.T(x, y)
                 self._recesso(cx, cy, self.R(f["rec"]))
             if f.get("estilo") == "xbox":
@@ -1028,23 +1148,36 @@ def iniciar_gui(minimizado=False):
             for nome, px, py, simbolo, cor in itens:
                 cx, cy = self.T(px, py)
                 tag = "p:" + nome
-                shp = self.cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=BASE, outline=BORDA,
-                                          width=2, tags=(tag,))
-                self.cv.create_text(cx, cy, text=simbolo, fill=cor, font=self.F(r * 1.15, "bold", fam),
-                                    tags=(tag,))
                 if f.get("estilo") == "xbox":
                     off = {"TRIANGLE": (rr + 22, -rr * 0.5), "CIRCLE": (rr + 22, 0),
                            "CROSS": (0, rr + 12), "SQUARE": (-rr - 22, 0)}[nome]
                 else:
                     off = {"TRIANGLE": (0, -rr - 12), "CIRCLE": (rr + 22, 0),
                            "CROSS": (0, rr + 12), "SQUARE": (-rr * 0.95, -rr - 14)}[nome]
-                self._registrar(nome, [shp], (cx + off[0], cy + off[1]))
+                bad = (cx + off[0], cy + off[1])
+                if self.modo_imagem:
+                    shp = self._anel("circ", cx, cy, rr + 3)
+                    self._registrar(nome, [shp], bad, [("circ", cx, cy, rr + 3)])
+                    continue
+                shp = self.cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=BASE, outline=BORDA,
+                                          width=2, tags=(tag,))
+                self.cv.create_text(cx, cy, text=simbolo, fill=cor, font=self.F(r * 1.15, "bold", fam),
+                                    tags=(tag,))
+                self._registrar(nome, [shp], bad)
 
         def _spec_sticks(self, st):
             for nome, (x, y) in (("LSTICK", st["L"]), ("RSTICK", st["R"])):
                 cx, cy = self.T(x, y)
                 rb, rc = self.R(st["base"]), self.R(st["cap"])
                 tag = "p:" + nome
+                if self.modo_imagem:
+                    anel = self._anel("circ", cx, cy, rb)
+                    rm = rc * 0.5          # marcador que acompanha o analógico
+                    dot = self.cv.create_oval(cx - rm, cy - rm, cx + rm, cy + rm, fill="",
+                                              outline=DESTAQUE, width=2)
+                    self.sticks[nome] = (cx, cy, dot, rm, max(4.0, rb * 0.32))
+                    self._registrar(nome, [anel], (cx, cy + rb + 14), [("circ", cx, cy, rb)])
+                    continue
                 self._recesso(cx, cy, rb * 1.08)
                 base = self.cv.create_oval(cx - rb, cy - rb, cx + rb, cy + rb, fill="#202329",
                                            outline=BORDA, width=2, tags=(tag,))
@@ -1061,19 +1194,33 @@ def iniciar_gui(minimizado=False):
             # controle preto -> fundo claro; controle branco -> fundo escuro (contraste)
             self.fundo_escuro = bool(sp.get("claro"))
             cv.config(bg=("#2a2d34" if self.fundo_escuro else "#d9dce3"))
-            if "meia" in sp:
-                curva = _catmull(_espelhar(sp["meia"], cxd), 8)
-            else:
-                curva = _catmull(sp["corpo"], 4)
-            flat = self._flat([(curva[i], curva[i + 1]) for i in range(0, len(curva), 2)])
-            cv.create_polygon(flat, fill=sp["cor"], outline=BORDA, width=2)
-            cv.create_polygon(_encolher(flat, 0.955, self.T(cxd, y0 + h / 2.0)),
-                              fill=sp["realce"], outline="")
+            # foto real, se o arquivo existir; senão cai no desenho
+            caminho = caminho_asset(sp["foto"]) if sp.get("foto") else None
+            if caminho and os.path.exists(caminho):
+                try:
+                    self._img = tk.PhotoImage(file=caminho)
+                    self.modo_imagem = True
+                except tk.TclError:
+                    self.modo_imagem = False
             self.cor_leg = "#4b515c" if sp.get("claro") else VAZIO
-            for pts, fill, borda in sp.get("placas", []):
-                cpts = [self.T(x, y) for x, y in pts]
-                cv.create_polygon(_catmull(cpts, 6), fill=fill, outline=borda, width=1)
-            self._decorar(sp.get("decor", []), cxd)
+            if self.modo_imagem:
+                ox, oy = self.T(x0, y0)
+                cv.create_image(ox, oy, anchor="nw", image=self._img)
+                self._badges_ov = {n: self.T(*xy) for n, xy in sp.get("badges", {}).items()}
+            else:
+                self._badges_ov = {}
+                if "meia" in sp:
+                    curva = _catmull(_espelhar(sp["meia"], cxd), 8)
+                else:
+                    curva = _catmull(sp["corpo"], 4)
+                flat = self._flat([(curva[i], curva[i + 1]) for i in range(0, len(curva), 2)])
+                cv.create_polygon(flat, fill=sp["cor"], outline=BORDA, width=2)
+                cv.create_polygon(_encolher(flat, 0.955, self.T(cxd, y0 + h / 2.0)),
+                                  fill=sp["realce"], outline="")
+                for pts, fill, borda in sp.get("placas", []):
+                    cpts = [self.T(x, y) for x, y in pts]
+                    cv.create_polygon(_catmull(cpts, 6), fill=fill, outline=borda, width=1)
+                self._decorar(sp.get("decor", []), cxd)
             for nome, pts, texto, alt in sp.get("poligonos", []):
                 self._spec_poli(nome, pts, texto, alt)
             self._spec_dpad(sp["dpad"])
@@ -1081,7 +1228,8 @@ def iniciar_gui(minimizado=False):
             self._spec_sticks(sp["sticks"])
             for pq in sp.get("pequenos", []):
                 self._spec_pequeno(pq)
-            self._decorar(sp.get("decor2", []), cxd)
+            if not self.modo_imagem:
+                self._decorar(sp.get("decor2", []), cxd)
             self._dica()
 
         # ------------------------------------------------ destaque e rótulos
@@ -1093,6 +1241,12 @@ def iniciar_gui(minimizado=False):
                 self.cv.itemconfig(s, outline=HOVER if entrou else BORDA)
 
         def marcar_ativa(self, nome):
+            if self.modo_imagem:
+                antigo, self.parte_ativa = self.parte_ativa, nome
+                for n in (antigo, nome):
+                    if n:
+                        self._ring_aplicar(n)
+                return
             if self.parte_ativa and self.parte_ativa in self.partes:
                 for s in self.partes[self.parte_ativa]["shapes"]:
                     self.cv.itemconfig(s, outline=BORDA, width=2)
@@ -1137,15 +1291,42 @@ def iniciar_gui(minimizado=False):
             return "  ".join(partes)
 
         def atualizar_rotulos(self):
+            nomes_curtos = {"LSTICK": "Analóg. esq.", "RSTICK": "Analóg. dir.", "DPAD": "D-pad"}
             for nome, d in self.partes.items():
                 t = self.texto_parte(nome)
-                self.cv.itemconfig(d["badge"], text=t or "não mapeado", fill=OKC if t else VAZIO)
+                if self.modo_imagem:    # na foto não há texto nas peças: o rótulo diz qual é
+                    curto = nomes_curtos.get(nome) or self.rot(nome).split(" (")[0]
+                    txt = "%s: %s" % (curto, t or "—")
+                else:
+                    txt = t or "não mapeado"
+                self.cv.itemconfig(d["badge"], text=txt, fill=OKC if t else VAZIO)
                 caixa = self.cv.bbox(d["badge"])
                 if caixa:
                     self.cv.coords(d["fundo"], caixa[0] - 4, caixa[1] - 1, caixa[2] + 4, caixa[3] + 1)
 
         def atualizar_visual(self, est):
             ativos = est["botoes"]
+            if self.modo_imagem:
+                novos = {n for n in self.partes if n in BOTOES_SIMPLES and n in ativos}
+                for n in ("L2", "R2"):
+                    if n in self.partes and est[n.lower()] > 0.15:
+                        novos.add(n)
+                for n, b3 in (("LSTICK", "L3"), ("RSTICK", "R3")):
+                    if n in self.partes and b3 in ativos:
+                        novos.add(n)
+                x, y = est["dpad"]
+                ligados = {"cima": y > 0, "baixo": y < 0, "esquerda": x < 0, "direita": x > 0}
+                for k, i in self.dpad_rects.items():
+                    self.cv.itemconfig(i, state="normal" if ligados[k] else "hidden")
+                for nome, (cx, cy, dot, rc, tr) in self.sticks.items():
+                    pf = "l" if nome == "LSTICK" else "r"
+                    dx, dy = est[pf + "x"] * tr, est[pf + "y"] * tr
+                    self.cv.coords(dot, cx + dx - rc, cy + dy - rc, cx + dx + rc, cy + dy + rc)
+                mudou = novos ^ self.pressionados
+                self.pressionados = novos
+                for n in mudou:
+                    self._ring_aplicar(n)
+                return
             for nome, d in self.partes.items():
                 if nome in BOTOES_SIMPLES:
                     self.cv.itemconfig(d["shapes"][0], fill=DESTAQUE if nome in ativos else BASE)
