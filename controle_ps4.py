@@ -659,7 +659,7 @@ _PS2_DESENHO = {
     "pequenos": [{"nome": "SHARE", "forma": "ret", "x": 207, "y": 117, "w": 21, "h": 12},
                  {"nome": "OPTIONS", "forma": "ret", "x": 293, "y": 117, "w": 21, "h": 12}],
 }
-_PS3 = dict(_PS2_DESENHO, cor="#16171a", realce="#1e2024",
+_PS3_DESENHO = dict(_PS2_DESENHO, cor="#16171a", realce="#1e2024",
             decor=[("texto", 250.5, 82, "SIXAXIS", 11, "#9a9fa8", True)],
             decor2=[("texto", 209, 133, "SELECT", 9, _PS2_LEG, False),
                     ("texto", 292, 133, "START", 9, _PS2_LEG, False)],
@@ -690,6 +690,31 @@ _PS2 = {
     "sticks": {"L": (191, 550), "R": (371, 550), "cap": 40, "base": 58},
     "pequenos": [{"nome": "SHARE", "forma": "ret", "x": 226, "y": 455, "w": 32, "h": 21},
                  {"nome": "OPTIONS", "forma": "ret", "x": 334, "y": 454, "w": 40, "h": 26}],
+}
+
+# PS3 (DualShock 3): mesma ideia do PS2 - uma imagem com as duas vistas (assets/ps3.png).
+# Na vista traseira o lado esquerdo da foto é o lado direito do controle (letra "R").
+_PS3 = {
+    "bbox": (0, 0, 739, 833), "foto": "ps3.png", "claro": False,
+    "canvas_w": 720, "canvas_h": 560, "area": (60, 18, 600, 520),
+    "alternativa": _PS3_DESENHO,
+    "badges": {"R1": (-44, 215), "R2": (-72, 310), "L1": (783, 217), "L2": (811, 312),
+               "DPAD": (135, 690), "TRIANGLE": (690, 500), "CIRCLE": (715, 572),
+               "CROSS": (580, 676), "SQUARE": (480, 520),
+               "LSTICK": (230, 766), "RSTICK": (520, 766),
+               "SHARE": (305, 594), "OPTIONS": (433, 594), "PS": (370, 646)},
+    "poligonos": [
+        ("R1", [(61, 190), (73, 188), (157, 188), (165, 198), (165, 232), (157, 241), (65, 241), (57, 232)], "R1", 9),
+        ("R2", [(67, 272), (79, 268), (161, 268), (169, 280), (169, 340), (159, 351), (73, 351), (62, 340)], "R2", 9),
+        ("L1", [(582, 192), (594, 190), (677, 190), (685, 200), (685, 236), (677, 244), (586, 244), (578, 234)], "L1", 9),
+        ("L2", [(579, 274), (591, 270), (679, 270), (687, 282), (687, 342), (677, 354), (585, 354), (573, 342)], "L2", 9)],
+    "dpad": {"x": 156, "y": 569, "arm": 56, "esp": 38, "rec": 0, "baixo": 90},
+    "faces": {"x": 580, "y": 572, "dx": 60, "dy": 55, "r": 27, "rec": 0, "estilo": "sony"},
+    "sticks": {"L": (270, 676), "R": (478, 676), "cap": 47, "base": 72},
+    "pequenos": [{"nome": "SHARE", "forma": "ret", "x": 305, "y": 570, "w": 31, "h": 20},
+                 {"nome": "OPTIONS", "forma": "ret", "x": 433, "y": 570, "w": 39, "h": 24},
+                 {"nome": "PS", "forma": "circ", "x": 370, "y": 609, "r": 21, "texto": "PS",
+                  "cor": "#c9cdd6"}],
 }
 
 # ombros/gatilhos no estilo DualShock 4 / DualSense (lado direito = espelho em x=500)
