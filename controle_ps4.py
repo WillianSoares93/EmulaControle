@@ -640,16 +640,8 @@ _CX2 = 250.5
 _PS2_L2 = [(86, 37), (90, 22), (100, 16), (133, 16), (146, 23), (150, 37)]
 _PS2_L1 = [(84, 53), (86, 40), (150, 40), (154, 53)]
 _PS2_LEG = "#8d929b"
-_PS2 = {
+_PS2_DESENHO = {
     "bbox": (24, 15, 453, 284), "corpo": PS2_CONTORNO,
-    # foto real (assets/ps2.png): quando existir, é usada no lugar do desenho.
-    # "badges" = onde ficam os rótulos de índice sobre a foto (nas unidades da foto).
-    "foto": "ps2.png",
-    "badges": {"L2": (44, 24), "L1": (42, 46), "R2": (457, 24), "R1": (459, 46),
-               "DPAD": (100, 180), "TRIANGLE": (440, 62), "CIRCLE": (464, 128),
-               "CROSS": (386, 178), "SQUARE": (318, 88),
-               "LSTICK": (181, 238), "RSTICK": (320, 238),
-               "SHARE": (207, 99), "OPTIONS": (293, 99)},
     "cor": "#1b1c20", "realce": "#222428", "claro": False,
     "placas": [(_rr(60, 66, 172, 166, 22), "#25272c", "#3a3c42"),
                (_rr(329, 66, 441, 166, 22), "#25272c", "#3a3c42")],
@@ -667,13 +659,38 @@ _PS2 = {
     "pequenos": [{"nome": "SHARE", "forma": "ret", "x": 207, "y": 117, "w": 21, "h": 12},
                  {"nome": "OPTIONS", "forma": "ret", "x": 293, "y": 117, "w": 21, "h": 12}],
 }
-_PS3 = dict(_PS2, foto=None, badges={}, cor="#16171a", realce="#1e2024",
+_PS3 = dict(_PS2_DESENHO, cor="#16171a", realce="#1e2024",
             decor=[("texto", 250.5, 82, "SIXAXIS", 11, "#9a9fa8", True)],
             decor2=[("texto", 209, 133, "SELECT", 9, _PS2_LEG, False),
                     ("texto", 292, 133, "START", 9, _PS2_LEG, False)],
-            pequenos=_PS2["pequenos"] + [
+            pequenos=_PS2_DESENHO["pequenos"] + [
                 {"nome": "PS", "forma": "circ", "x": 250.5, "y": 150, "r": 13, "texto": "PS",
                  "cor": "#c9cdd6"}])
+
+# PS2: UMA imagem com as duas vistas (traseira em cima, frontal embaixo), como a foto
+# original do controle genérico. Medidas em pixels da imagem composta (assets/ps2.png).
+# Na vista traseira o lado ESQUERDO da foto é o lado DIREITO do controle (a letra "R"
+# impressa no corpo confirma): por isso R1/R2 ficam à esquerda e L1/L2 à direita.
+_PS2 = {
+    "bbox": (0, 0, 568, 660), "foto": "ps2.png", "claro": False,
+    "canvas_w": 720, "canvas_h": 560, "area": (60, 18, 600, 520),
+    "alternativa": _PS2_DESENHO,
+    "badges": {"R1": (-42, 195), "R2": (-66, 262), "L1": (612, 195), "L2": (634, 262),
+               "DPAD": (82, 539), "TRIANGLE": (528, 378), "CIRCLE": (582, 452),
+               "CROSS": (459, 532), "SQUARE": (386, 411),
+               "LSTICK": (165, 626), "RSTICK": (395, 626),
+               "SHARE": (226, 428), "OPTIONS": (334, 428)},
+    "poligonos": [
+        ("R1", [(42, 174), (54, 169), (122, 169), (130, 179), (128, 211), (120, 219), (48, 219), (42, 209)], "R1", 9),
+        ("R2", [(52, 237), (62, 230), (127, 230), (136, 243), (134, 279), (126, 287), (58, 287), (52, 277)], "R2", 9),
+        ("L1", [(440, 171), (450, 166), (522, 166), (530, 176), (528, 207), (520, 216), (446, 216), (440, 207)], "L1", 9),
+        ("L2", [(438, 237), (448, 230), (512, 230), (521, 243), (519, 279), (511, 287), (444, 287), (438, 277)], "L2", 9)],
+    "dpad": {"x": 102, "y": 456, "arm": 47, "esp": 27, "rec": 0, "baixo": 70},
+    "faces": {"x": 457, "y": 452, "dx": 50, "dy": 46, "r": 22, "rec": 0, "estilo": "sony"},
+    "sticks": {"L": (191, 550), "R": (371, 550), "cap": 40, "base": 58},
+    "pequenos": [{"nome": "SHARE", "forma": "ret", "x": 226, "y": 455, "w": 32, "h": 21},
+                 {"nome": "OPTIONS", "forma": "ret", "x": 334, "y": 454, "w": 40, "h": 26}],
+}
 
 # ombros/gatilhos no estilo DualShock 4 / DualSense (lado direito = espelho em x=500)
 _L2_DS = [(125, 64), (135, 28), (180, 6), (255, 0), (325, 14), (338, 62), (245, 72)]
@@ -822,6 +839,7 @@ def iniciar_gui(minimizado=False):
             self.dispositivos = []
             self.cor_leg = VAZIO
             self.fundo_escuro = False
+            self.cw, self.ch = 720, 470
             self.modo_imagem = False
             self.hotspots = []
             self.hover_nome = None
@@ -985,10 +1003,11 @@ def iniciar_gui(minimizado=False):
             return self.cv.create_polygon(c[0], **kw)
 
         # ---- conversão das unidades do desenho para a tela
-        def _escala(self, bbox):
+        def _escala(self, bbox, area=(40, 36, 640, 400)):
             x0, y0, w, h = bbox
-            esc = min(640.0 / w, 400.0 / h)
-            self._T = (esc, (720 - w * esc) / 2 - x0 * esc, 36 + (400 - h * esc) / 2 - y0 * esc)
+            ax, ay, aw, ah = area
+            esc = min(aw / w, ah / h)
+            self._T = (esc, ax + (aw - w * esc) / 2 - x0 * esc, ay + (ah - h * esc) / 2 - y0 * esc)
 
         def T(self, x, y):
             esc, ox, oy = self._T
@@ -1012,7 +1031,7 @@ def iniciar_gui(minimizado=False):
                                 outline="#3a3f48", width=1)
 
         def _dica(self):
-            self.cv.create_text(360, 458, fill=("#9aa0ad" if self.fundo_escuro else "#5f6368"),
+            self.cv.create_text(self.cw / 2, self.ch - 12, fill=("#9aa0ad" if self.fundo_escuro else "#5f6368"),
                                 font=("Segoe UI", 9),
                                 text="Clique numa parte para mapear  ·  botão direito: opções  ·  "
                                      "as partes acendem quando você aperta o controle físico")
@@ -1188,9 +1207,13 @@ def iniciar_gui(minimizado=False):
 
         def _desenhar_spec(self, sp):
             cv = self.cv
-            self._escala(sp["bbox"])
+            if sp.get("foto") and sp.get("alternativa") and not os.path.exists(caminho_asset(sp["foto"])):
+                sp = sp["alternativa"]
+            self._escala(sp["bbox"], sp.get("area", (40, 36, 640, 400)))
             x0, y0, w, h = sp["bbox"]
             cxd = x0 + w / 2.0
+            self.cw, self.ch = sp.get("canvas_w", 720), sp.get("canvas_h", 470)
+            cv.config(width=self.cw, height=self.ch)
             # controle preto -> fundo claro; controle branco -> fundo escuro (contraste)
             self.fundo_escuro = bool(sp.get("claro"))
             cv.config(bg=("#2a2d34" if self.fundo_escuro else "#d9dce3"))
