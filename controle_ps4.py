@@ -614,9 +614,18 @@ def _ponto_em_poligono(x, y, pts):
 
 
 def caminho_asset(nome):
-    """Pasta 'assets' ao lado do programa (ou dentro do .exe, quando instalado)."""
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, "assets", nome)
+    """Procura a imagem em: (1) %APPDATA%\\ControlePS4\\assets (suas imagens),
+    (2) pasta 'assets' ao lado do programa instalado, (3) ao lado do .py."""
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    candidatos = [os.path.join(PASTA, "assets", nome),          # pasta do usuário
+                  os.path.join(base, "assets", nome)]           # pasta instalada
+    for c in candidatos:
+        if os.path.exists(c):
+            return c
+    return candidatos[-1]
 
 
 def _encolher(flat, fator, centro=(360, 235)):
