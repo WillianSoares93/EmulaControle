@@ -57,7 +57,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path assets | Out-Null
           python -m pip install --upgrade pip pyinstaller pygame
-          python -m PyInstaller --noconfirm --onefile --windowed --add-data "assets;assets" --name controle_ps4 --paths . --collect-all vgamepad controle_ps4.py
+          python -m PyInstaller --noconfirm --onefile --windowed --name controle_ps4 --paths . --collect-all vgamepad controle_ps4.py
 
       - name: Instalar Inno Setup
         shell: pwsh
