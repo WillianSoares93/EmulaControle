@@ -14,7 +14,7 @@ python -m pip install --upgrade pip pyinstaller vgamepad pygame || exit /b 1
 
 echo [3/4] Gerando controle_ps4.exe...
 if not exist assets mkdir assets
-python -m PyInstaller --noconfirm --onefile --windowed --add-data "assets;assets" --name controle_ps4 --collect-all vgamepad controle_ps4.py || exit /b 1
+python -m PyInstaller --noconfirm --onefile --windowed --name controle_ps4 --collect-all vgamepad controle_ps4.py || exit /b 1
 
 echo [4/4] Gerando o instalador com Inno Setup...
 set ISCC="%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
