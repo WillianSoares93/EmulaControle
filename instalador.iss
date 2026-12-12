@@ -28,6 +28,7 @@ Name: "autostart"; Description: "Iniciar automaticamente com o Windows"; Flags: 
 
 [Files]
 Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "redist\{#ViGEm}"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: PrecisaViGEm
 
 [Icons]
