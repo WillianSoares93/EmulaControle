@@ -886,9 +886,34 @@ _XONE = dict(
                "cor": "#c9cdd6"},
               {"nome": "OPTIONS", "forma": "circ", "x": 585, "y": 235, "r": 18, "texto": "≡",
                "cor": "#c9cdd6"}])
-_XSERIES = dict(_XONE, cor="#e6e8ee", realce="#f4f5f8", claro=True,
+_XSERIES_DESENHO = dict(_XONE, cor="#e6e8ee", realce="#f4f5f8", claro=True,
                 pequenos=[dict(q, cor=("#2a2d34" if q["nome"] == "PS" else q["cor"]))
                           for q in _XONE["pequenos"]])
+
+# Xbox Series: imagem única com as duas vistas (assets/xseries.png). É o controle da
+# geração atual (tem o botão Share de captura, que o controle virtual não tem).
+# Na vista traseira o lado esquerdo da foto é o direito do controle (RB/RT impressos à esquerda).
+_XSERIES = {
+    "bbox": (0, 0, 752, 884), "foto": "xseries.png", "claro": False,
+    "canvas_w": 720, "canvas_h": 560, "area": (60, 18, 600, 520),
+    "alternativa": _XSERIES_DESENHO,
+    "badges": {"R1": (-45, 165), "R2": (-75, 268), "L1": (797, 165), "L2": (827, 268),
+               "LSTICK": (177, 445), "RSTICK": (475, 702), "DPAD": (250, 714),
+               "PS": (482, 424), "SHARE": (300, 548), "OPTIONS": (452, 548),
+               "TRIANGLE": (632, 430), "CIRCLE": (687, 507), "CROSS": (570, 606),
+               "SQUARE": (505, 592)},
+    "poligonos": [
+        ("R1", [(72, 176), (82, 146), (109, 132), (204, 126), (242, 132), (247, 151), (247, 204), (78, 204)], "RB", 9),
+        ("R2", [(72, 210), (194, 210), (194, 256), (189, 296), (180, 321), (166, 329), (114, 329), (94, 316), (82, 276), (74, 236)], "RT", 9),
+        ("L1", [(681, 176), (671, 146), (644, 132), (549, 126), (511, 132), (506, 151), (506, 204), (675, 204)], "LB", 9),
+        ("L2", [(681, 210), (559, 210), (559, 256), (564, 296), (573, 321), (587, 329), (639, 329), (659, 316), (671, 276), (679, 236)], "LT", 9)],
+    "dpad": {"x": 276, "y": 628, "arm": 50, "esp": 37, "rec": 0, "baixo": 61},
+    "faces": {"x": 570, "y": 507, "dx": 51, "dy": 50, "r": 27, "rec": 0, "estilo": "xbox"},
+    "sticks": {"L": (177, 507), "R": (475, 622), "cap": 38, "base": 54},
+    "pequenos": [{"nome": "SHARE", "forma": "circ", "x": 321, "y": 507, "r": 17, "texto": "▭", "cor": "#c9cdd6"},
+                 {"nome": "OPTIONS", "forma": "circ", "x": 430, "y": 507, "r": 17, "texto": "≡", "cor": "#c9cdd6"},
+                 {"nome": "PS", "forma": "circ", "x": 376, "y": 430, "r": 31, "texto": "X", "cor": "#e6e8ee"}],
+}
 _XBOX = {
     "bbox": (0, 0, 1000, 800),
     "meia": [(500, 90), (400, 84), (300, 80), (210, 92), (140, 128), (90, 190), (52, 290),
