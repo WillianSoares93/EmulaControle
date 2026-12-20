@@ -1053,8 +1053,8 @@ PARTE_GRUPO = {v: k for k, v in GRUPO_PARTE.items()}
 ROT_GRUPO = {"dpad": "D-pad", "lstick": "Analógico esquerdo", "rstick": "Analógico direito"}
 ROT_DIR = {"cima": "CIMA", "baixo": "BAIXO", "esquerda": "a ESQUERDA", "direita": "a DIREITA"}
 SETAS = {"cima": "▲", "baixo": "▼", "esquerda": "◀", "direita": "▶"}
-MSG_PADRAO = ("Clique numa SETA (em cima do D-pad e dos analógicos) ou numa parte do controle "
-              "para mapear. Botão direito: limpar / mais opções.")
+MSG_PADRAO = ("Clique numa parte do controle para mapear. Passe o mouse sobre o D-pad ou um "
+              "analógico para ver as setas das direções. Botão direito: limpar / mais opções.")
 COR_SETA, COR_SETA_VAZIA, COR_SETA_VIVA = "#1e88e5", "#6b7280", "#69f0ae"
 _SETA_HAT = {(0, 1): "↑", (0, -1): "↓", (-1, 0): "←", (1, 0): "→"}
 
@@ -1105,6 +1105,7 @@ def iniciar_gui(minimizado=False):
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
             self.setas, self._estado_seta, self.dir_ativa = {}, {}, None
             self.seta_hover, self._ultimo_dirs, self._msg_hover = None, None, None
+            self.grupo_hover, self.geo = None, {}
             self._primeiro_passo = True
             self._vars_menu = []
             self.dispositivos = []
@@ -1153,8 +1154,9 @@ def iniciar_gui(minimizado=False):
             self.btn_emu.grid(row=4, column=0, columnspan=2, sticky="w", pady=3)
             self.var_msg = tk.StringVar(
                 value=MSG_PADRAO)
-            tk.Label(topo, textvariable=self.var_msg, wraplength=700, justify="left",
-                     fg="#0b5394", font=("Segoe UI", 10)).grid(row=5, column=0, columnspan=2, sticky="w")
+            tk.Label(topo, textvariable=self.var_msg, wraplength=700, justify="left", anchor="nw",
+                     height=2, width=80, fg="#0b5394", font=("Segoe UI", 10)
+                     ).grid(row=5, column=0, columnspan=2, sticky="w")
 
             self.cv = tk.Canvas(self, width=720, height=470, bg=BG, highlightthickness=0)
             self.cv.grid(row=1, column=0, sticky="n", **pad)
@@ -1203,7 +1205,7 @@ def iniciar_gui(minimizado=False):
                     max(max(xs) - min(xs), max(ys) - min(ys)) / 2.0)
 
         def _criar_setas(self):
-            self.setas, self._estado_seta = {}, {}
+            self.setas, self._estado_seta, self.geo = {}, {}, {}
             vet = {"cima": (0, -1), "baixo": (0, 1), "esquerda": (-1, 0), "direita": (1, 0)}
             for nome, g in PARTE_GRUPO.items():
                 if nome not in self.partes:
@@ -1212,6 +1214,7 @@ def iniciar_gui(minimizado=False):
                 if geo is None:
                     continue
                 cx, cy, R = geo
+                self.geo[g] = (cx, cy, R, nome == "DPAD")
                 d, r = R * 0.60, max(8.0, R * 0.27)
                 for k, (ux, uy) in vet.items():
                     ax, ay = cx + ux * d, cy + uy * d
@@ -1220,15 +1223,34 @@ def iniciar_gui(minimizado=False):
                         ax + ux * t, ay + uy * t,
                         ax - ux * t * 0.6 + px * t, ay - uy * t * 0.6 + py * t,
                         ax - ux * t * 0.6 - px * t, ay - uy * t * 0.6 - py * t,
-                        fill="white", outline="", tags=("seta",))
+                        fill="white", outline="", state="hidden", tags=("seta",))
                     ov = self.cv.create_oval(ax - r, ay - r, ax + r, ay + r, fill=COR_SETA_VAZIA,
-                                             outline="white", width=2, tags=("seta",))
+                                             outline="white", width=2, state="hidden", tags=("seta",))
                     self.cv.tag_raise(tri, ov)
                     self.setas[(g, k)] = {"oval": ov, "tri": tri, "c": (ax, ay), "r": r}
             self.cv.tag_raise("seta")
 
+        def _grupos_visiveis(self):
+            v = set()
+            if self.grupo_hover:
+                v.add(self.grupo_hover)
+            if self.dir_ativa:
+                v.add(self.dir_ativa[0])
+            return v
+
+        def _grupo_em(self, x, y):
+            """Grupo (dpad / lstick / rstick) cuja região está sob o mouse."""
+            for g, (cx, cy, R, quadrado) in self.geo.items():
+                dx, dy = abs(x - cx), abs(y - cy)
+                if (max(dx, dy) if quadrado else (dx * dx + dy * dy) ** 0.5) <= R * 1.05:
+                    return g
+            return None
+
         def _seta_em(self, x, y):
+            vis = self._grupos_visiveis()
             for chave, d in self.setas.items():
+                if chave[0] not in vis:
+                    continue
                 if (x - d["c"][0]) ** 2 + (y - d["c"][1]) ** 2 <= (d["r"] + 2) ** 2:
                     return chave
             return None
@@ -1236,6 +1258,7 @@ def iniciar_gui(minimizado=False):
         def atualizar_botoes_dir(self, dirs=None):
             """Cor de cada seta: cinza = sem mapeamento, azul = mapeada, verde = acionada
             agora no controle físico, amarela = esperando você acionar a direção."""
+            vis = self._grupos_visiveis()
             for chave, d in self.setas.items():
                 g, k = chave
                 f = self.sc["direcoes"].get(g, {}).get(k)
@@ -1249,10 +1272,11 @@ def iniciar_gui(minimizado=False):
                 else:
                     fill, tri = COR_SETA_VAZIA, "#d0d4da"
                 ol, w = (HOVER, 3) if (self.seta_hover == chave or self.dir_ativa == chave) else ("white", 2)
-                est = (fill, tri, ol, w)
+                mostrar = "normal" if g in vis else "hidden"
+                est = (fill, tri, ol, w, mostrar)
                 if self._estado_seta.get(chave) != est:
-                    self.cv.itemconfig(d["oval"], fill=fill, outline=ol, width=w)
-                    self.cv.itemconfig(d["tri"], fill=tri)
+                    self.cv.itemconfig(d["oval"], fill=fill, outline=ol, width=w, state=mostrar)
+                    self.cv.itemconfig(d["tri"], fill=tri, state=mostrar)
                     self._estado_seta[chave] = est
 
         def _dica_seta(self, chave):
@@ -1308,6 +1332,7 @@ def iniciar_gui(minimizado=False):
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
             self.dir_ativa, self.seta_hover, self.setas = None, None, {}
+            self.grupo_hover, self.geo = None, {}
             self.hotspots, self.hover_nome, self.pressionados = [], None, set()
             self.modo_imagem = False
             self.cv.delete("all")
@@ -1348,6 +1373,7 @@ def iniciar_gui(minimizado=False):
             return None
 
         def _cv_clique(self, ev, direito):
+            self._cv_mover(ev)                  # garante o estado de hover antes de decidir
             chave = self._seta_em(ev.x, ev.y)
             if chave:                           # clique numa seta: mapeia / limpa essa direção
                 if direito:
@@ -1362,8 +1388,11 @@ def iniciar_gui(minimizado=False):
                 self.clicou(nome, ev, direito)
 
         def _cv_mover(self, ev):
+            grupo = self._grupo_em(ev.x, ev.y) if ev is not None else None
+            mudou = grupo != self.grupo_hover
+            self.grupo_hover = grupo
             chave = self._seta_em(ev.x, ev.y) if ev is not None else None
-            if chave != self.seta_hover:
+            if chave != self.seta_hover or mudou:
                 self.seta_hover = chave
                 self.atualizar_botoes_dir(self._ultimo_dirs)
                 self._dica_seta(chave)
