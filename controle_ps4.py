@@ -1053,7 +1053,9 @@ PARTE_GRUPO = {v: k for k, v in GRUPO_PARTE.items()}
 ROT_GRUPO = {"dpad": "D-pad", "lstick": "Analógico esquerdo", "rstick": "Analógico direito"}
 ROT_DIR = {"cima": "CIMA", "baixo": "BAIXO", "esquerda": "a ESQUERDA", "direita": "a DIREITA"}
 SETAS = {"cima": "▲", "baixo": "▼", "esquerda": "◀", "direita": "▶"}
-BTN_BG = "#e8eaed"
+MSG_PADRAO = ("Clique numa SETA (em cima do D-pad e dos analógicos) ou numa parte do controle "
+              "para mapear. Botão direito: limpar / mais opções.")
+COR_SETA, COR_SETA_VAZIA, COR_SETA_VIVA = "#1e88e5", "#6b7280", "#69f0ae"
 _SETA_HAT = {(0, 1): "↑", (0, -1): "↓", (-1, 0): "←", (1, 0): "→"}
 
 
@@ -1101,7 +1103,8 @@ def iniciar_gui(minimizado=False):
             self.excluir = set()
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
-            self.dir_btns, self._estado_btn, self.dir_ativa = {}, {}, None
+            self.setas, self._estado_seta, self.dir_ativa = {}, {}, None
+            self.seta_hover, self._ultimo_dirs, self._msg_hover = None, None, None
             self._primeiro_passo = True
             self._vars_menu = []
             self.dispositivos = []
@@ -1149,7 +1152,7 @@ def iniciar_gui(minimizado=False):
             self.btn_emu = ttk.Button(topo, command=self.alternar, width=36)
             self.btn_emu.grid(row=4, column=0, columnspan=2, sticky="w", pady=3)
             self.var_msg = tk.StringVar(
-                value="Clique numa parte do controle desenhado para mapear. Botão direito: mais opções.")
+                value=MSG_PADRAO)
             tk.Label(topo, textvariable=self.var_msg, wraplength=700, justify="left",
                      fg="#0b5394", font=("Segoe UI", 10)).grid(row=5, column=0, columnspan=2, sticky="w")
 
@@ -1159,7 +1162,6 @@ def iniciar_gui(minimizado=False):
             self.cv.bind("<Button-3>", lambda e: self._cv_clique(e, True))
             self.cv.bind("<Motion>", self._cv_mover)
             self.cv.bind("<Leave>", lambda e: self._cv_mover(None))
-            self._montar_direcoes()
 
             baixo = ttk.Frame(self)
             baixo.grid(row=2, column=0, columnspan=2, sticky="ew", **pad)
@@ -1187,51 +1189,84 @@ def iniciar_gui(minimizado=False):
             ttk.Label(fv, textvariable=self.var_vivo, font=("Consolas", 10), width=48,
                       anchor="w", justify="left").grid(row=0, column=0, padx=6, pady=4)
 
-        def _montar_direcoes(self):
-            lado = ttk.Frame(self)
-            lado.grid(row=1, column=1, sticky="n", padx=(0, 8), pady=3)
-            ttk.Label(lado, justify="left", foreground="#5f6368",
-                      text="Clique numa direção e depois aperte ou\n"
-                           "mova ESSA direção no controle físico.\n"
-                           "Botão direito numa direção: limpar.\n"
-                           "B = botão · H = hat · E = eixo (+/− = sentido)"
-                      ).grid(row=0, column=0, sticky="w", pady=(0, 4))
-            posicoes = {"cima": (0, 1), "esquerda": (1, 0), "direita": (1, 2), "baixo": (2, 1)}
-            for r, g in enumerate(GRUPOS, start=1):
-                fr = ttk.LabelFrame(lado, text=" %s " % ROT_GRUPO[g])
-                fr.grid(row=r, column=0, sticky="ew", pady=3)
-                for k, (rr, cc) in posicoes.items():
-                    b = tk.Button(fr, width=8, bg=BTN_BG, activebackground=HOVER, relief="groove",
-                                  bd=2, font=("Segoe UI", 9),
-                                  command=lambda g=g, k=k: self.mapear_direcao(g, k))
-                    b.grid(row=rr, column=cc, padx=2, pady=1)
-                    b.bind("<Button-3>", lambda e, g=g, k=k: self.limpar_direcao(g, k))
-                    self.dir_btns[(g, k)] = b
-                ttk.Label(fr, text="✥", anchor="center").grid(row=1, column=1)
-                linha = ttk.Frame(fr)
-                linha.grid(row=3, column=0, columnspan=3, pady=(3, 2))
-                ttk.Button(linha, text="Mapear as 4", width=11,
-                           command=lambda g=g: self.mapear_todas(g)).pack(side="left", padx=2)
-                ttk.Button(linha, text="Limpar", width=7,
-                           command=lambda g=g: self.limpar_grupo(g)).pack(side="left", padx=2)
-                if g != "dpad":
-                    b3 = "L3" if g == "lstick" else "R3"
-                    ttk.Button(linha, text="Clique %s" % b3, width=9,
-                               command=lambda b3=b3: self.mapear_clique(b3)).pack(side="left", padx=2)
-            self.atualizar_botoes_dir()
+        # ---- setas desenhadas em cima do D-pad e dos analógicos (estilo X360ce)
+        def _geom_grupo(self, nome):
+            """Centro e raio (cx, cy, R) do D-pad / analógico no desenho atual."""
+            xs, ys = [], []
+            for i in self.partes[nome]["shapes"][:1] if nome in self.sticks else self.partes[nome]["shapes"]:
+                c = self.cv.coords(i)
+                xs += c[0::2]
+                ys += c[1::2]
+            if not xs:
+                return None
+            return ((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0,
+                    max(max(xs) - min(xs), max(ys) - min(ys)) / 2.0)
+
+        def _criar_setas(self):
+            self.setas, self._estado_seta = {}, {}
+            vet = {"cima": (0, -1), "baixo": (0, 1), "esquerda": (-1, 0), "direita": (1, 0)}
+            for nome, g in PARTE_GRUPO.items():
+                if nome not in self.partes:
+                    continue
+                geo = self._geom_grupo(nome)
+                if geo is None:
+                    continue
+                cx, cy, R = geo
+                d, r = R * 0.60, max(8.0, R * 0.27)
+                for k, (ux, uy) in vet.items():
+                    ax, ay = cx + ux * d, cy + uy * d
+                    t, px, py = r * 0.55, -uy, ux
+                    tri = self.cv.create_polygon(
+                        ax + ux * t, ay + uy * t,
+                        ax - ux * t * 0.6 + px * t, ay - uy * t * 0.6 + py * t,
+                        ax - ux * t * 0.6 - px * t, ay - uy * t * 0.6 - py * t,
+                        fill="white", outline="", tags=("seta",))
+                    ov = self.cv.create_oval(ax - r, ay - r, ax + r, ay + r, fill=COR_SETA_VAZIA,
+                                             outline="white", width=2, tags=("seta",))
+                    self.cv.tag_raise(tri, ov)
+                    self.setas[(g, k)] = {"oval": ov, "tri": tri, "c": (ax, ay), "r": r}
+            self.cv.tag_raise("seta")
+
+        def _seta_em(self, x, y):
+            for chave, d in self.setas.items():
+                if (x - d["c"][0]) ** 2 + (y - d["c"][1]) ** 2 <= (d["r"] + 2) ** 2:
+                    return chave
+            return None
 
         def atualizar_botoes_dir(self, dirs=None):
-            """Texto de cada direção (o que está mapeado) e cor ao vivo (acende ao acionar)."""
-            for (g, k), b in self.dir_btns.items():
-                txt = "%s %s" % (SETAS[k], fonte_curta(self.sc["direcoes"].get(g, {}).get(k)))
-                if self.dir_ativa == (g, k):
-                    cor = HOVER
+            """Cor de cada seta: cinza = sem mapeamento, azul = mapeada, verde = acionada
+            agora no controle físico, amarela = esperando você acionar a direção."""
+            for chave, d in self.setas.items():
+                g, k = chave
+                f = self.sc["direcoes"].get(g, {}).get(k)
+                v = dirs[g][k] if dirs else 0.0
+                if self.dir_ativa == chave:
+                    fill, tri = HOVER, "#333333"
+                elif v > 0.05:
+                    fill, tri = misturar(COR_SETA, COR_SETA_VIVA, min(1.0, v * 1.3)), "white"
+                elif f:
+                    fill, tri = COR_SETA, "white"
                 else:
-                    v = dirs[g][k] if dirs else 0.0
-                    cor = misturar(BTN_BG, DESTAQUE, min(1.0, v * 1.3)) if v > 0.05 else BTN_BG
-                if self._estado_btn.get((g, k)) != (txt, cor):
-                    b.config(text=txt, bg=cor)
-                    self._estado_btn[(g, k)] = (txt, cor)
+                    fill, tri = COR_SETA_VAZIA, "#d0d4da"
+                ol, w = (HOVER, 3) if (self.seta_hover == chave or self.dir_ativa == chave) else ("white", 2)
+                est = (fill, tri, ol, w)
+                if self._estado_seta.get(chave) != est:
+                    self.cv.itemconfig(d["oval"], fill=fill, outline=ol, width=w)
+                    self.cv.itemconfig(d["tri"], fill=tri)
+                    self._estado_seta[chave] = est
+
+        def _dica_seta(self, chave):
+            if chave:
+                g, k = chave
+                f = self.sc["direcoes"][g].get(k)
+                if self.timer_captura is None:
+                    self._msg_hover = "%s, %s: %s  (clique para mapear · botão direito limpa)" % (
+                        ROT_GRUPO[g], k, fonte_longa(f) if f else "não mapeado")
+                    self.var_msg.set(self._msg_hover)
+            elif self._msg_hover is not None:
+                if self.var_msg.get() == self._msg_hover:
+                    self.var_msg.set(MSG_PADRAO)
+                self._msg_hover = None
 
         def _set_dir_ativa(self, chave):
             self.dir_ativa = tuple(chave.split(".")) if chave else None
@@ -1266,40 +1301,22 @@ def iniciar_gui(minimizado=False):
             salvar_config(self.app.cfg)
             self.atualizar_rotulos()
 
-        def _direcao_do_clique(self, nome, ev):
-            """Qual direção foi clicada em cima do D-pad/analógico (pelo lado do centro)."""
-            if nome in self.sticks:
-                cx, cy = self.sticks[nome][:2]
-            else:
-                xs, ys = [], []
-                for i in self.partes[nome]["shapes"]:
-                    c = self.cv.coords(i)
-                    xs += c[0::2]
-                    ys += c[1::2]
-                if not xs:
-                    return None
-                cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
-            dx, dy = ev.x - cx, ev.y - cy
-            if abs(dx) < 2 and abs(dy) < 2:
-                return None
-            if abs(dx) >= abs(dy):
-                return "direita" if dx > 0 else "esquerda"
-            return "baixo" if dy > 0 else "cima"
-
         # ------------------------------------------------ desenho
         def redesenhar(self):
             self.cancelar_timer()
             self.sequencia = []
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
-            self.dir_ativa = None
+            self.dir_ativa, self.seta_hover, self.setas = None, None, {}
             self.hotspots, self.hover_nome, self.pressionados = [], None, set()
             self.modo_imagem = False
             self.cv.delete("all")
             self.cor_leg = VAZIO
             self._desenhar_spec(SPECS[TIPOS[self.sc["tipo"]]["desenho"]])
+            self._criar_setas()
             self.atualizar_rotulos()
             self.cv.tag_raise("badge")
+            self.cv.tag_raise("seta")
 
         def _registrar(self, nome, shapes, badge_xy, geom=None):
             tag = "p:" + nome
@@ -1331,6 +1348,13 @@ def iniciar_gui(minimizado=False):
             return None
 
         def _cv_clique(self, ev, direito):
+            chave = self._seta_em(ev.x, ev.y)
+            if chave:                           # clique numa seta: mapeia / limpa essa direção
+                if direito:
+                    self.limpar_direcao(*chave)
+                else:
+                    self.mapear_direcao(*chave)
+                return
             if not self.modo_imagem:
                 return
             nome = self._hit(ev.x, ev.y)
@@ -1338,15 +1362,22 @@ def iniciar_gui(minimizado=False):
                 self.clicou(nome, ev, direito)
 
         def _cv_mover(self, ev):
+            chave = self._seta_em(ev.x, ev.y) if ev is not None else None
+            if chave != self.seta_hover:
+                self.seta_hover = chave
+                self.atualizar_botoes_dir(self._ultimo_dirs)
+                self._dica_seta(chave)
+                if not self.modo_imagem:
+                    self.cv.config(cursor="hand2" if chave else "")
             if not self.modo_imagem:
                 return
-            nome = self._hit(ev.x, ev.y) if ev is not None else None
+            nome = None if chave or ev is None else self._hit(ev.x, ev.y)
             if nome != self.hover_nome:
                 antigo, self.hover_nome = self.hover_nome, nome
                 for n in (antigo, nome):
                     if n:
                         self._ring_aplicar(n)
-                self.cv.config(cursor="hand2" if nome else "")
+            self.cv.config(cursor="hand2" if (nome or chave) else "")
 
         def _ring_aplicar(self, nome):
             d = self.partes.get(nome)
@@ -1690,7 +1721,8 @@ def iniciar_gui(minimizado=False):
 
         def atualizar_visual(self, est):
             ativos = est["botoes"]
-            self.atualizar_botoes_dir(est.get("dirs"))
+            self._ultimo_dirs = est.get("dirs")
+            self.atualizar_botoes_dir(self._ultimo_dirs)
             if self.modo_imagem:
                 novos = {n for n in self.partes if n in BOTOES_SIMPLES and n in ativos}
                 for n in ("L2", "R2"):
@@ -1801,11 +1833,6 @@ def iniciar_gui(minimizado=False):
                 menu.add_command(label="Limpar eixo", command=lambda: self.limpar("eixo", chave))
             else:  # D-pad e analógicos: direção por direção
                 g = PARTE_GRUPO[nome]
-                if not direito:     # clique esquerdo: mapeia a direção do lado clicado
-                    k = self._direcao_do_clique(nome, ev)
-                    if k:
-                        self.mapear_direcao(g, k)
-                        return
                 for k in DIRECOES:
                     menu.add_command(label="Mapear %s" % k, command=lambda k=k: self.mapear_direcao(g, k))
                 menu.add_separator()
