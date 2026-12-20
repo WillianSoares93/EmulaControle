@@ -35,6 +35,59 @@ else:
 ARQUIVO_CONFIG = os.path.join(PASTA, "config.json")
 
 # ---------------------------------------------------------------- configuração
+DIRECOES = ("cima", "baixo", "esquerda", "direita")
+GRUPOS = ("dpad", "lstick", "rstick")
+
+
+def fonte_botao(i):
+    return {"tipo": "botao", "indice": int(i)}
+
+
+def fonte_hat(i, x, y):
+    return {"tipo": "hat", "indice": int(i), "x": int(x), "y": int(y)}
+
+
+def fonte_eixo(i, sinal, repouso=0.0):
+    return {"tipo": "eixo", "indice": int(i), "sinal": 1 if sinal > 0 else -1,
+            "repouso": float(repouso)}
+
+
+def direcoes_padrao():
+    """Cada direção aponta para UMA entrada do controle físico (botão, hat ou eixo)."""
+    def stick(h, v):
+        return {"esquerda": fonte_eixo(h, -1), "direita": fonte_eixo(h, 1),
+                "cima": fonte_eixo(v, -1), "baixo": fonte_eixo(v, 1)}
+    return {
+        "dpad": {"cima": fonte_hat(0, 0, 1), "baixo": fonte_hat(0, 0, -1),
+                 "esquerda": fonte_hat(0, -1, 0), "direita": fonte_hat(0, 1, 0)},
+        "lstick": stick(0, 1),
+        "rstick": stick(2, 3),
+    }
+
+
+def converter_direcoes_antigas(sc):
+    """Converte o mapeamento antigo (hat/botões do D-pad + eixos X/Y + inverter)."""
+    d = {g: {k: None for k in DIRECOES} for g in GRUPOS}
+    hat, db = sc.get("dpad_hat"), sc.get("dpad_botoes") or {}
+    if hat is not None:
+        d["dpad"] = {"cima": fonte_hat(hat, 0, 1), "baixo": fonte_hat(hat, 0, -1),
+                     "esquerda": fonte_hat(hat, -1, 0), "direita": fonte_hat(hat, 1, 0)}
+    else:
+        for k in DIRECOES:
+            if db.get(k) is not None:
+                d["dpad"][k] = fonte_botao(db[k])
+    eixos, inv = sc.get("eixos") or {}, sc.get("inverter") or {}
+    for g, p in (("lstick", "l"), ("rstick", "r")):
+        ix, iy = eixos.get(p + "x"), eixos.get(p + "y")
+        if ix is not None:
+            s_ = -1 if inv.get(p + "x") else 1
+            d[g]["esquerda"], d[g]["direita"] = fonte_eixo(ix, -s_), fonte_eixo(ix, s_)
+        if iy is not None:
+            s_ = -1 if inv.get(p + "y") else 1
+            d[g]["cima"], d[g]["baixo"] = fonte_eixo(iy, -s_), fonte_eixo(iy, s_)
+    return d
+
+
 # Os botões usam nomes lógicos pela POSIÇÃO (igual nos dois tipos):
 #   CROSS = botão de baixo (X no PS4 / A no Xbox)   CIRCLE = direita (Bola / B)
 #   SQUARE = esquerda (Quadrado / X)                TRIANGLE = cima (Triângulo / Y)
@@ -52,12 +105,13 @@ SLOT_PADRAO = {
         "4": "L1", "5": "R1", "6": "L2", "7": "R2",
         "8": "SHARE", "9": "OPTIONS", "10": "L3", "11": "R3", "12": "PS",
     },
-    # índice do eixo físico (null = não usar)
-    "eixos": {"lx": 0, "ly": 1, "rx": 2, "ry": 3, "l2": None, "r2": None},
-    "inverter": {"lx": False, "ly": False, "rx": False, "ry": False},
-    # índice do hat (D-pad). null = D-pad vem como botões (veja "dpad_botoes")
-    "dpad_hat": 0,
-    "dpad_botoes": {"cima": None, "baixo": None, "esquerda": None, "direita": None},
+    # índice do eixo físico dos gatilhos analógicos (null = não usar)
+    "eixos": {"l2": None, "r2": None},
+    # D-pad e analógicos: direção por direção. Cada uma é uma "fonte":
+    #   {"tipo": "botao", "indice": N}
+    #   {"tipo": "hat",   "indice": H, "x": -1|0|1, "y": -1|0|1}
+    #   {"tipo": "eixo",  "indice": A, "sinal": 1|-1, "repouso": 0.0}
+    "direcoes": direcoes_padrao(),
 }
 CONFIG_PADRAO = {
     "versao": 2,
@@ -84,7 +138,7 @@ def completar(cfg, padrao):
     for k, v in padrao.items():
         if k not in cfg:
             cfg[k] = copiar(v)
-        elif isinstance(v, dict) and isinstance(cfg[k], dict) and k != "botoes":
+        elif isinstance(v, dict) and isinstance(cfg[k], dict) and k not in ("botoes", "direcoes"):
             completar(cfg[k], v)
     return cfg
 
@@ -118,7 +172,20 @@ def carregar_config():
     if not cfg.get("controles"):
         cfg["controles"] = [novo_slot(1)]
     for i, sc in enumerate(cfg["controles"]):
+        if any(k in sc for k in ("dpad_hat", "dpad_botoes", "inverter")):
+            sc["direcoes"] = converter_direcoes_antigas(sc)     # config da versão anterior
+            for k in ("dpad_hat", "dpad_botoes", "inverter"):
+                sc.pop(k, None)
+            for k in ("lx", "ly", "rx", "ry"):
+                (sc.get("eixos") or {}).pop(k, None)
         completar(sc, SLOT_PADRAO)
+        if not isinstance(sc.get("direcoes"), dict):
+            sc["direcoes"] = direcoes_padrao()
+        for g in GRUPOS:
+            if not isinstance(sc["direcoes"].get(g), dict):
+                sc["direcoes"][g] = {k: None for k in DIRECOES}
+            for k in DIRECOES:
+                sc["direcoes"][g].setdefault(k, None)
         sc["tipo"] = {"xone": "xseries", "xbox": "x360"}.get(sc.get("tipo"), sc.get("tipo"))
         if sc.get("tipo") not in TIPOS:
             sc["tipo"] = "ds4"
@@ -278,13 +345,6 @@ def zona_morta(valor, limite):
     return sinal * (abs(valor) - limite) / (1.0 - limite)
 
 
-def ler_eixo(joy, indice, inverter=False):
-    if indice is None or indice >= joy.get_numaxes():
-        return 0.0
-    v = joy.get_axis(indice)
-    return -v if inverter else v
-
-
 def valor_gatilho(joy, indice, sc):
     """Valor 0..1 de um gatilho analógico, ou None se não houver eixo mapeado."""
     if indice is None or indice >= joy.get_numaxes():
@@ -295,16 +355,35 @@ def valor_gatilho(joy, indice, sc):
     return max(0.0, min(1.0, v))
 
 
-def ler_dpad(joy, sc):
-    """Direção do D-pad como (x, y), vindo do hat ou de 4 botões."""
-    if sc["dpad_hat"] is not None and sc["dpad_hat"] < joy.get_numhats():
-        return tuple(joy.get_hat(sc["dpad_hat"]))
-    db, nb = sc["dpad_botoes"], joy.get_numbuttons()
+def valor_fonte(joy, f, zm=0.0):
+    """Quanto (0..1) a entrada física dessa direção está acionada."""
+    if not f:
+        return 0.0
+    try:
+        t, i = f["tipo"], int(f["indice"])
+        if t == "botao":
+            return 1.0 if i < joy.get_numbuttons() and joy.get_button(i) else 0.0
+        if t == "hat":
+            if i >= joy.get_numhats():
+                return 0.0
+            hx, hy = joy.get_hat(i)
+            fx, fy = f.get("x", 0), f.get("y", 0)
+            return 1.0 if (fx and hx == fx) or (fy and hy == fy) else 0.0
+        if t == "eixo":
+            if i >= joy.get_numaxes():
+                return 0.0
+            sinal, rep = f.get("sinal", 1), f.get("repouso", 0.0)
+            v = (joy.get_axis(i) - rep) * sinal / max(0.2, 1.0 - rep * sinal)
+            return zona_morta(max(0.0, min(1.0, v)), zm)
+    except (KeyError, TypeError, ValueError):
+        pass
+    return 0.0
 
-    def p(chave):
-        i = db.get(chave)
-        return i is not None and i < nb and bool(joy.get_button(i))
-    return int(p("direita")) - int(p("esquerda")), int(p("cima")) - int(p("baixo"))
+
+def ler_direcoes(joy, sc):
+    zm, dirs = sc["zona_morta"], sc["direcoes"]
+    return {g: {k: valor_fonte(joy, dirs.get(g, {}).get(k), zm) for k in DIRECOES}
+            for g in GRUPOS}
 
 
 def ler_estado(joy, sc):
@@ -313,10 +392,17 @@ def ler_estado(joy, sc):
     nb = joy.get_numbuttons()
     ativos = {nome for i, nome in botoes.items() if i < nb and joy.get_button(i)}
     ativos -= TIPOS.get(sc.get("tipo"), TIPOS["ds4"])["sem"]
-    eixos, inv, zm = sc["eixos"], sc["inverter"], sc["zona_morta"]
-    est = {"botoes": ativos, "dpad": ler_dpad(joy, sc)}
-    for k in ("lx", "ly", "rx", "ry"):
-        est[k] = zona_morta(ler_eixo(joy, eixos[k], inv[k]), zm)
+    eixos = sc["eixos"]
+    dv = ler_direcoes(joy, sc)
+    d = dv["dpad"]
+    est = {"botoes": ativos, "dirs": dv,
+           "dpad": (int(d["direita"] > 0.5) - int(d["esquerda"] > 0.5),
+                    int(d["cima"] > 0.5) - int(d["baixo"] > 0.5))}
+    # analógicos: y positivo = para baixo (convenção do pygame; o envio ao Xbox inverte)
+    for p, g in (("l", "lstick"), ("r", "rstick")):
+        a = dv[g]
+        est[p + "x"] = max(-1.0, min(1.0, a["direita"] - a["esquerda"]))
+        est[p + "y"] = max(-1.0, min(1.0, a["baixo"] - a["cima"]))
     for k in ("l2", "r2"):
         v = valor_gatilho(joy, eixos.get(k), sc)
         est[k] = v if v is not None else (1.0 if k.upper() in ativos else 0.0)
@@ -397,25 +483,74 @@ class Slot:
             self.emitir("emulacao", False)
 
     # --- captura ("aperte o botão que quer mapear")
-    def iniciar_captura(self, tipo, chave, excluir=()):
+    def iniciar_captura(self, tipo, chave, excluir=(), novo_repouso=True):
         joy = self.joy
         if joy is None:
             return False
         self.excluir = set(excluir)
-        self.base = {
+        agora = {
             "botoes": [bool(joy.get_button(i)) for i in range(joy.get_numbuttons())],
             "eixos": [joy.get_axis(i) for i in range(joy.get_numaxes())],
+            "hats": [tuple(joy.get_hat(i)) for i in range(joy.get_numhats())],
         }
+        if tipo == "direcao":
+            # Em sequência (cima, baixo, ...) a posição de repouso é a do 1º passo; cada
+            # passo só começa a valer depois que o controle voltou ao repouso.
+            if novo_repouso or getattr(self, "repouso", None) is None:
+                self.repouso = agora
+            self.base = {k: list(v) for k, v in self.repouso.items()}
+            self.liberado = False
+        else:
+            self.base = agora
         self.captura = (tipo, chave)
         return True
 
     def cancelar_captura(self):
         self.captura = None
 
+    def _ocioso(self, joy):
+        b = self.base
+        for i in range(min(joy.get_numbuttons(), len(b["botoes"]))):
+            if bool(joy.get_button(i)) != b["botoes"][i]:
+                return False
+        for i in range(min(joy.get_numhats(), len(b["hats"]))):
+            if tuple(joy.get_hat(i)) != b["hats"][i]:
+                return False
+        for i in range(min(joy.get_numaxes(), len(b["eixos"]))):
+            if abs(joy.get_axis(i) - b["eixos"][i]) > 0.3:
+                return False
+        return True
+
+    def _capturar_fonte(self, joy):
+        """Descobre qual entrada física (botão, hat ou eixo) foi acionada."""
+        b = self.base
+        for i in range(min(joy.get_numbuttons(), len(b["botoes"]))):
+            if joy.get_button(i) and not b["botoes"][i]:
+                return fonte_botao(i)
+        for i in range(min(joy.get_numhats(), len(b["hats"]))):
+            hx, hy = joy.get_hat(i)
+            if (hx, hy) != b["hats"][i] and (hx == 0) != (hy == 0):   # direção reta, sem diagonal
+                return fonte_hat(i, hx, hy)
+        melhor, maior = None, 0.6
+        for i in range(min(joy.get_numaxes(), len(b["eixos"]))):
+            d = abs(joy.get_axis(i) - b["eixos"][i])
+            if d > maior:
+                melhor, maior = i, d
+        if melhor is not None:
+            rep = b["eixos"][melhor]
+            sinal = 1 if joy.get_axis(melhor) - rep > 0 else -1
+            return fonte_eixo(melhor, sinal, round(rep, 2) if abs(rep) > 0.3 else 0.0)
+        return None
+
     def verificar_captura(self, joy):
         tipo, chave = self.captura
         achado = None
-        if tipo in ("botao", "dpad_botao"):
+        if tipo == "direcao":
+            if not self.liberado:
+                self.liberado = self._ocioso(joy)
+            else:
+                achado = self._capturar_fonte(joy)
+        elif tipo == "botao":
             atual = [bool(joy.get_button(i)) for i in range(joy.get_numbuttons())]
             for i, v in enumerate(atual):
                 if v and i < len(self.base["botoes"]) and not self.base["botoes"][i]:
@@ -427,11 +562,6 @@ class Slot:
                 if i in self.excluir:
                     continue
                 if i < len(self.base["eixos"]) and abs(joy.get_axis(i) - self.base["eixos"][i]) > 0.6:
-                    achado = i
-                    break
-        elif tipo == "hat":
-            for i in range(joy.get_numhats()):
-                if joy.get_hat(i) != (0, 0):
                     achado = i
                     break
         if achado is not None:
@@ -917,8 +1047,37 @@ DESTAQUE, HOVER, TXT, OKC, VAZIO = "#4fc3f7", "#ffd54f", "#c9cdd6", "#9ecbff", "
 
 BOTOES_SIMPLES = {"CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "R1", "SHARE",
                   "OPTIONS", "PS", "TOUCHPAD"}
-PARTE_DO_EIXO = {"lx": "LSTICK", "ly": "LSTICK", "rx": "RSTICK", "ry": "RSTICK",
-                 "l2": "L2", "r2": "R2"}
+PARTE_DO_EIXO = {"l2": "L2", "r2": "R2"}
+GRUPO_PARTE = {"dpad": "DPAD", "lstick": "LSTICK", "rstick": "RSTICK"}
+PARTE_GRUPO = {v: k for k, v in GRUPO_PARTE.items()}
+ROT_GRUPO = {"dpad": "D-pad", "lstick": "Analógico esquerdo", "rstick": "Analógico direito"}
+ROT_DIR = {"cima": "CIMA", "baixo": "BAIXO", "esquerda": "a ESQUERDA", "direita": "a DIREITA"}
+SETAS = {"cima": "▲", "baixo": "▼", "esquerda": "◀", "direita": "▶"}
+BTN_BG = "#e8eaed"
+_SETA_HAT = {(0, 1): "↑", (0, -1): "↓", (-1, 0): "←", (1, 0): "→"}
+
+
+def fonte_curta(f):
+    """Texto compacto de uma entrada: B13 (botão), H0→ (hat), E2− (eixo)."""
+    if not f:
+        return "—"
+    t = f.get("tipo")
+    if t == "botao":
+        return "B%d" % f["indice"]
+    if t == "hat":
+        return "H%d%s" % (f["indice"], _SETA_HAT.get((f.get("x", 0), f.get("y", 0)), ""))
+    if t == "eixo":
+        return "E%d%s" % (f["indice"], "+" if f.get("sinal", 1) > 0 else "−")
+    return "?"
+
+
+def fonte_longa(f):
+    t = f.get("tipo")
+    if t == "botao":
+        return "botão %d" % f["indice"]
+    if t == "hat":
+        return "hat %d %s" % (f["indice"], _SETA_HAT.get((f.get("x", 0), f.get("y", 0)), ""))
+    return "eixo %d (%s)" % (f["indice"], "sentido +" if f.get("sinal", 1) > 0 else "sentido −")
 
 
 def iniciar_gui(minimizado=False):
@@ -942,6 +1101,8 @@ def iniciar_gui(minimizado=False):
             self.excluir = set()
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
+            self.dir_btns, self._estado_btn, self.dir_ativa = {}, {}, None
+            self._primeiro_passo = True
             self._vars_menu = []
             self.dispositivos = []
             self.cor_leg = VAZIO
@@ -968,7 +1129,7 @@ def iniciar_gui(minimizado=False):
         def _montar(self):
             pad = {"padx": 8, "pady": 3}
             topo = ttk.Frame(self)
-            topo.grid(row=0, column=0, sticky="ew", **pad)
+            topo.grid(row=0, column=0, columnspan=2, sticky="ew", **pad)
             ttk.Label(topo, text="Controle físico:").grid(row=0, column=0, sticky="w")
             self.cb_disp = ttk.Combobox(topo, width=42, state="readonly")
             self.cb_disp.grid(row=0, column=1, sticky="w", padx=6)
@@ -993,14 +1154,15 @@ def iniciar_gui(minimizado=False):
                      fg="#0b5394", font=("Segoe UI", 10)).grid(row=5, column=0, columnspan=2, sticky="w")
 
             self.cv = tk.Canvas(self, width=720, height=470, bg=BG, highlightthickness=0)
-            self.cv.grid(row=1, column=0, **pad)
+            self.cv.grid(row=1, column=0, sticky="n", **pad)
             self.cv.bind("<Button-1>", lambda e: self._cv_clique(e, False))
             self.cv.bind("<Button-3>", lambda e: self._cv_clique(e, True))
             self.cv.bind("<Motion>", self._cv_mover)
             self.cv.bind("<Leave>", lambda e: self._cv_mover(None))
+            self._montar_direcoes()
 
             baixo = ttk.Frame(self)
-            baixo.grid(row=2, column=0, sticky="ew", **pad)
+            baixo.grid(row=2, column=0, columnspan=2, sticky="ew", **pad)
             fa = ttk.LabelFrame(baixo, text=" Ajustes deste controle ")
             fa.grid(row=0, column=0, sticky="nw")
             ttk.Label(fa, text="Zona morta dos analógicos:").grid(row=0, column=0, sticky="w", padx=4)
@@ -1025,12 +1187,112 @@ def iniciar_gui(minimizado=False):
             ttk.Label(fv, textvariable=self.var_vivo, font=("Consolas", 10), width=48,
                       anchor="w", justify="left").grid(row=0, column=0, padx=6, pady=4)
 
+        def _montar_direcoes(self):
+            lado = ttk.Frame(self)
+            lado.grid(row=1, column=1, sticky="n", padx=(0, 8), pady=3)
+            ttk.Label(lado, justify="left", foreground="#5f6368",
+                      text="Clique numa direção e depois aperte ou\n"
+                           "mova ESSA direção no controle físico.\n"
+                           "Botão direito numa direção: limpar.\n"
+                           "B = botão · H = hat · E = eixo (+/− = sentido)"
+                      ).grid(row=0, column=0, sticky="w", pady=(0, 4))
+            posicoes = {"cima": (0, 1), "esquerda": (1, 0), "direita": (1, 2), "baixo": (2, 1)}
+            for r, g in enumerate(GRUPOS, start=1):
+                fr = ttk.LabelFrame(lado, text=" %s " % ROT_GRUPO[g])
+                fr.grid(row=r, column=0, sticky="ew", pady=3)
+                for k, (rr, cc) in posicoes.items():
+                    b = tk.Button(fr, width=8, bg=BTN_BG, activebackground=HOVER, relief="groove",
+                                  bd=2, font=("Segoe UI", 9),
+                                  command=lambda g=g, k=k: self.mapear_direcao(g, k))
+                    b.grid(row=rr, column=cc, padx=2, pady=1)
+                    b.bind("<Button-3>", lambda e, g=g, k=k: self.limpar_direcao(g, k))
+                    self.dir_btns[(g, k)] = b
+                ttk.Label(fr, text="✥", anchor="center").grid(row=1, column=1)
+                linha = ttk.Frame(fr)
+                linha.grid(row=3, column=0, columnspan=3, pady=(3, 2))
+                ttk.Button(linha, text="Mapear as 4", width=11,
+                           command=lambda g=g: self.mapear_todas(g)).pack(side="left", padx=2)
+                ttk.Button(linha, text="Limpar", width=7,
+                           command=lambda g=g: self.limpar_grupo(g)).pack(side="left", padx=2)
+                if g != "dpad":
+                    b3 = "L3" if g == "lstick" else "R3"
+                    ttk.Button(linha, text="Clique %s" % b3, width=9,
+                               command=lambda b3=b3: self.mapear_clique(b3)).pack(side="left", padx=2)
+            self.atualizar_botoes_dir()
+
+        def atualizar_botoes_dir(self, dirs=None):
+            """Texto de cada direção (o que está mapeado) e cor ao vivo (acende ao acionar)."""
+            for (g, k), b in self.dir_btns.items():
+                txt = "%s %s" % (SETAS[k], fonte_curta(self.sc["direcoes"].get(g, {}).get(k)))
+                if self.dir_ativa == (g, k):
+                    cor = HOVER
+                else:
+                    v = dirs[g][k] if dirs else 0.0
+                    cor = misturar(BTN_BG, DESTAQUE, min(1.0, v * 1.3)) if v > 0.05 else BTN_BG
+                if self._estado_btn.get((g, k)) != (txt, cor):
+                    b.config(text=txt, bg=cor)
+                    self._estado_btn[(g, k)] = (txt, cor)
+
+        def _set_dir_ativa(self, chave):
+            self.dir_ativa = tuple(chave.split(".")) if chave else None
+            self.atualizar_botoes_dir()
+
+        # ---- mapear direção por direção
+        def _instrucao_dir(self, g, k):
+            if g == "dpad":
+                return "D-pad: aperte %s no controle físico" % ROT_DIR[k]
+            lado = "esquerdo" if g == "lstick" else "direito"
+            return "Analógico %s: empurre para %s" % (lado, ROT_DIR[k])
+
+        def mapear_direcao(self, g, k):
+            self.iniciar_sequencia([("direcao", "%s.%s" % (g, k), self._instrucao_dir(g, k))])
+
+        def mapear_todas(self, g):
+            self.iniciar_sequencia([("direcao", "%s.%s" % (g, k), self._instrucao_dir(g, k))
+                                    for k in DIRECOES])
+
+        def mapear_clique(self, b3):
+            lado = "ESQUERDO" if b3 == "L3" else "DIREITO"
+            self.iniciar_sequencia([("botao", b3, "Aperte (clique) o analógico %s" % lado)])
+
+        def limpar_direcao(self, g, k):
+            self.sc["direcoes"][g][k] = None
+            salvar_config(self.app.cfg)
+            self.atualizar_rotulos()
+
+        def limpar_grupo(self, g):
+            for k in DIRECOES:
+                self.sc["direcoes"][g][k] = None
+            salvar_config(self.app.cfg)
+            self.atualizar_rotulos()
+
+        def _direcao_do_clique(self, nome, ev):
+            """Qual direção foi clicada em cima do D-pad/analógico (pelo lado do centro)."""
+            if nome in self.sticks:
+                cx, cy = self.sticks[nome][:2]
+            else:
+                xs, ys = [], []
+                for i in self.partes[nome]["shapes"]:
+                    c = self.cv.coords(i)
+                    xs += c[0::2]
+                    ys += c[1::2]
+                if not xs:
+                    return None
+                cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+            dx, dy = ev.x - cx, ev.y - cy
+            if abs(dx) < 2 and abs(dy) < 2:
+                return None
+            if abs(dx) >= abs(dy):
+                return "direita" if dx > 0 else "esquerda"
+            return "baixo" if dy > 0 else "cima"
+
         # ------------------------------------------------ desenho
         def redesenhar(self):
             self.cancelar_timer()
             self.sequencia = []
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
+            self.dir_ativa = None
             self.hotspots, self.hover_nome, self.pressionados = [], None, set()
             self.modo_imagem = False
             self.cv.delete("all")
@@ -1402,25 +1664,17 @@ def iniciar_gui(minimizado=False):
                 if e is not None:
                     p.append("eixo %d" % e)
                 return " / ".join(p)
-            if nome == "DPAD":
-                if c["dpad_hat"] is not None:
-                    return "hat %d" % c["dpad_hat"]
-                if any(v is not None for v in c["dpad_botoes"].values()):
-                    return "botões " + "/".join(
-                        str(c["dpad_botoes"][k]) if c["dpad_botoes"][k] is not None else "-"
-                        for k in ("cima", "baixo", "esquerda", "direita"))
-                return ""
-            p = "l" if nome == "LSTICK" else "r"
-            h, v = c["eixos"].get(p + "x"), c["eixos"].get(p + "y")
-            partes = []
-            if h is not None or v is not None:
-                partes.append("H:%s V:%s" % ("-" if h is None else h, "-" if v is None else v))
-            b3 = self._idx_botao("L3" if p == "l" else "R3")
-            if b3:
-                partes.append(("L3:" if p == "l" else "R3:") + b3)
+            g = PARTE_GRUPO[nome]
+            n = sum(1 for k in DIRECOES if c["direcoes"].get(g, {}).get(k))
+            partes = ["%d/4 dir." % n] if n else []
+            if g != "dpad":
+                b3 = self._idx_botao("L3" if g == "lstick" else "R3")
+                if b3:
+                    partes.append(("L3:" if g == "lstick" else "R3:") + b3)
             return "  ".join(partes)
 
         def atualizar_rotulos(self):
+            self.atualizar_botoes_dir()
             nomes_curtos = {"LSTICK": "Analóg. esq.", "RSTICK": "Analóg. dir.", "DPAD": "D-pad"}
             for nome, d in self.partes.items():
                 t = self.texto_parte(nome)
@@ -1436,6 +1690,7 @@ def iniciar_gui(minimizado=False):
 
         def atualizar_visual(self, est):
             ativos = est["botoes"]
+            self.atualizar_botoes_dir(est.get("dirs"))
             if self.modo_imagem:
                 novos = {n for n in self.partes if n in BOTOES_SIMPLES and n in ativos}
                 for n in ("L2", "R2"):
@@ -1544,39 +1799,36 @@ def iniciar_gui(minimizado=False):
                 menu.add_separator()
                 menu.add_command(label="Limpar botão", command=lambda: self.limpar("botao", nome))
                 menu.add_command(label="Limpar eixo", command=lambda: self.limpar("eixo", chave))
-            elif nome == "DPAD":
-                menu.add_command(label="Mapear D-pad inteiro (hat)", command=lambda: self.iniciar_sequencia(
-                    [("hat", "dpad", "Aperte uma direção do D-pad no controle físico")]))
-                menu.add_command(label="Mapear as 4 direções como botões", command=lambda: self.iniciar_sequencia(
-                    [("dpad_botao", k, "Aperte no controle físico: D-pad %s" % k.upper())
-                     for k in ("cima", "baixo", "esquerda", "direita")]))
+            else:  # D-pad e analógicos: direção por direção
+                g = PARTE_GRUPO[nome]
+                if not direito:     # clique esquerdo: mapeia a direção do lado clicado
+                    k = self._direcao_do_clique(nome, ev)
+                    if k:
+                        self.mapear_direcao(g, k)
+                        return
+                for k in DIRECOES:
+                    menu.add_command(label="Mapear %s" % k, command=lambda k=k: self.mapear_direcao(g, k))
                 menu.add_separator()
-                menu.add_command(label="Limpar D-pad", command=self.limpar_dpad)
-            else:  # analógicos
-                p = "l" if nome == "LSTICK" else "r"
-                lado = "ESQUERDO" if p == "l" else "DIREITO"
-                menu.add_command(label="Mapear os eixos (horizontal e vertical)",
-                                 command=lambda: self.iniciar_sequencia([
-                                     ("eixo", p + "x", "Analógico %s: mova só para os LADOS" % lado),
-                                     ("eixo", p + "y", "Analógico %s: mova só para CIMA e BAIXO" % lado)]))
-                b3 = "L3" if p == "l" else "R3"
-                menu.add_command(label="Mapear o clique (%s)" % b3, command=lambda: self.iniciar_sequencia(
-                    [("botao", b3, "Aperte (clique) o analógico %s" % lado)]))
+                menu.add_command(label="Mapear as 4 direções em sequência",
+                                 command=lambda: self.mapear_todas(g))
+                if g != "dpad":
+                    b3 = "L3" if g == "lstick" else "R3"
+                    menu.add_command(label="Mapear o clique (%s)" % b3,
+                                     command=lambda: self.mapear_clique(b3))
                 menu.add_separator()
-                for eixo, rot in ((p + "x", "Inverter horizontal"), (p + "y", "Inverter vertical")):
-                    var = tk.BooleanVar(value=self.sc["inverter"].get(eixo, False))
-                    self._vars_menu.append(var)
-                    menu.add_checkbutton(label=rot, variable=var,
-                                         command=lambda e=eixo, v=var: self._set_inv(e, v.get()))
-                menu.add_separator()
-                menu.add_command(label="Limpar analógico", command=lambda: self.limpar_stick(p))
+                menu.add_command(label="Limpar as 4 direções", command=lambda: self.limpar_grupo(g))
+                if g != "dpad":
+                    menu.add_command(label="Limpar analógico (direções e clique)",
+                                     command=lambda: self.limpar_stick(g))
             self.popup(menu, ev)
 
         # ------------------------------------------------ captura
         def iniciar_sequencia(self, lista):
             self.cancelar_timer()
+            self._set_dir_ativa(None)
             self.sequencia = list(lista)
             self.excluir = set()
+            self._primeiro_passo = True
             self.proximo_passo()
 
         def proximo_passo(self):
@@ -1584,18 +1836,21 @@ def iniciar_gui(minimizado=False):
                 self.excluir = set()
                 return
             tipo, chave, instrucao = self.sequencia.pop(0)
-            if not self.slot.iniciar_captura(tipo, chave, excluir=self.excluir):
+            if not self.slot.iniciar_captura(tipo, chave, excluir=self.excluir,
+                                             novo_repouso=self._primeiro_passo):
                 self.sequencia = []
                 messagebox.showinfo("Emulador de Controles", "Conecte o controle físico primeiro.")
                 return
+            self._primeiro_passo = False
             if tipo == "botao" and chave in ("L3", "R3"):
                 parte = "LSTICK" if chave == "L3" else "RSTICK"
             elif tipo == "eixo":
                 parte = PARTE_DO_EIXO[chave]
-            elif tipo in ("hat", "dpad_botao"):
-                parte = "DPAD"
+            elif tipo == "direcao":
+                parte = GRUPO_PARTE[chave.split(".")[0]]
             else:
                 parte = chave
+            self._set_dir_ativa(chave if tipo == "direcao" else None)
             self.marcar_ativa(parte)
             self.var_msg.set(instrucao + "   (10 s)")
             self.timer_captura = self.after(10000, self.timeout_captura)
@@ -1610,6 +1865,7 @@ def iniciar_gui(minimizado=False):
             self.slot.cancelar_captura()
             self.sequencia = []
             self.excluir = set()
+            self._set_dir_ativa(None)
             self.marcar_ativa(None)
             self.var_msg.set("Tempo esgotado. Clique de novo na parte do controle para mapear.")
 
@@ -1623,18 +1879,27 @@ def iniciar_gui(minimizado=False):
                 for k in [k for k, v in self.sc["botoes"].items() if v == chave]:
                     del self.sc["botoes"][k]
                 self.sc["botoes"][str(idx)] = chave
+                for g in GRUPOS:       # botão usado como direção não pode ser também outro botão
+                    for k, f in self.sc["direcoes"][g].items():
+                        if f and f.get("tipo") == "botao" and f["indice"] == idx:
+                            self.sc["direcoes"][g][k] = None
+                            aviso += " (saiu da direção %s do %s)" % (k, ROT_GRUPO[g])
             elif tipo == "eixo":
                 self.sc["eixos"][chave] = idx
                 self.excluir.add(idx)
-            elif tipo == "hat":
-                self.sc["dpad_hat"] = idx
-            elif tipo == "dpad_botao":
-                self.sc["dpad_botoes"][chave] = idx
-                self.sc["dpad_hat"] = None   # D-pad por botões substitui o hat
+            elif tipo == "direcao":
+                g, k = chave.split(".")
+                if idx["tipo"] == "botao":
+                    anterior = self.sc["botoes"].pop(str(idx["indice"]), None)
+                    if anterior:
+                        aviso = " (esse botão era %s e foi trocado)" % self.rot(anterior)
+                self.sc["direcoes"][g][k] = idx
             salvar_config(self.app.cfg)
+            self._set_dir_ativa(None)
             self.atualizar_rotulos()
             self.marcar_ativa(None)
-            self.var_msg.set("Mapeado! (índice %d)%s. Salvo automaticamente." % (idx, aviso))
+            desc = fonte_longa(idx) if tipo == "direcao" else "índice %d" % idx
+            self.var_msg.set("Mapeado! (%s)%s. Salvo automaticamente." % (desc, aviso))
             if self.sequencia:
                 self.after(450, self.proximo_passo)
             else:
@@ -1650,17 +1915,10 @@ def iniciar_gui(minimizado=False):
             salvar_config(self.app.cfg)
             self.atualizar_rotulos()
 
-        def limpar_dpad(self):
-            self.sc["dpad_hat"] = None
-            for k in self.sc["dpad_botoes"]:
-                self.sc["dpad_botoes"][k] = None
-            salvar_config(self.app.cfg)
-            self.atualizar_rotulos()
-
-        def limpar_stick(self, p):
-            self.sc["eixos"][p + "x"] = None
-            self.sc["eixos"][p + "y"] = None
-            self.limpar("botao", "L3" if p == "l" else "R3")
+        def limpar_stick(self, g):
+            for k in DIRECOES:
+                self.sc["direcoes"][g][k] = None
+            self.limpar("botao", "L3" if g == "lstick" else "R3")
 
         def alternar(self):
             self.slot.ativo = not self.slot.ativo
@@ -1668,18 +1926,13 @@ def iniciar_gui(minimizado=False):
 
         def restaurar(self):
             if messagebox.askyesno("Restaurar padrão", "Voltar o mapeamento deste controle ao padrão?"):
-                for k in ("botoes", "eixos", "inverter", "dpad_hat", "dpad_botoes",
-                          "zona_morta", "faixa_gatilhos"):
+                for k in ("botoes", "eixos", "direcoes", "zona_morta", "faixa_gatilhos"):
                     self.sc[k] = copiar(SLOT_PADRAO[k])
                 salvar_config(self.app.cfg)
                 self.atualizar_rotulos()
                 self.var_faixa.set(self.sc["faixa_gatilhos"])
                 self.var_zm.set("%.2f" % self.sc["zona_morta"])
                 self.var_msg.set("Mapeamento restaurado.")
-
-        def _set_inv(self, eixo, valor):
-            self.sc["inverter"][eixo] = bool(valor)
-            salvar_config(self.app.cfg)
 
         def _mudou_zm(self, valor):
             self.sc["zona_morta"] = round(float(valor), 2)
