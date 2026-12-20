@@ -1,6 +1,6 @@
 """
 Emulador de Controles (Windows): transforma controles USB genéricos em controles
-virtuais (perfis PS2, PS3, PS4, PS5, Xbox, Xbox 360, Xbox One e Series S), com
+virtuais (perfis PS2, PS3, PS4, PS5, Xbox 360 e Xbox Series X), com
 vários controles ao mesmo tempo. O Windows enxerga DualShock 4 ou Xbox 360 (XInput).
 
 Requisitos (rodando pelo código-fonte):
@@ -119,6 +119,7 @@ def carregar_config():
         cfg["controles"] = [novo_slot(1)]
     for i, sc in enumerate(cfg["controles"]):
         completar(sc, SLOT_PADRAO)
+        sc["tipo"] = {"xone": "xseries", "xbox": "x360"}.get(sc.get("tipo"), sc.get("tipo"))
         if sc.get("tipo") not in TIPOS:
             sc["tipo"] = "ds4"
     salvar_config(cfg)
@@ -238,8 +239,7 @@ ROTULOS_X360 = {
     "SHARE": "Back", "OPTIONS": "Start", "PS": "Guide (botão Xbox)",
     "L3": "L3", "R3": "R3",
 }
-ROTULOS_XONE = dict(ROTULOS_X360, SHARE="View", OPTIONS="Menu", PS="Botão Xbox")
-ROTULOS_XBOX = dict(ROTULOS_X360, L1="White", R1="Black")
+ROTULOS_XSERIES = dict(ROTULOS_X360, SHARE="View", OPTIONS="Menu", PS="Botão Xbox")
 
 # Os dois "tipos reais" que o driver ViGEmBus consegue criar no Windows:
 FAMILIAS = {
@@ -259,14 +259,10 @@ TIPOS = {
             "rotulos": ROTULOS_DS4, "sem": set(), "desenho": "ds4"},
     "ps5": {"nome": "PlayStation 5 (DualSense)", "curto": "PS5", "familia": "ds4",
             "rotulos": ROTULOS_PS5, "sem": set(), "desenho": "ps5"},
-    "xbox": {"nome": "Xbox (original)", "curto": "Xbox", "familia": "x360",
-             "rotulos": ROTULOS_XBOX, "sem": {"PS", "TOUCHPAD"}, "desenho": "xbox"},
     "x360": {"nome": "Xbox 360", "curto": "Xbox 360", "familia": "x360",
              "rotulos": ROTULOS_X360, "sem": {"TOUCHPAD"}, "desenho": "x360"},
-    "xone": {"nome": "Xbox One", "curto": "Xbox One", "familia": "x360",
-             "rotulos": ROTULOS_XONE, "sem": {"TOUCHPAD"}, "desenho": "xone"},
-    "xseries": {"nome": "Xbox Series S", "curto": "Series S", "familia": "x360",
-                "rotulos": ROTULOS_XONE, "sem": {"TOUCHPAD"}, "desenho": "xseries"},
+    "xseries": {"nome": "Xbox Series X", "curto": "Series X", "familia": "x360",
+                "rotulos": ROTULOS_XSERIES, "sem": {"TOUCHPAD"}, "desenho": "xseries"},
 }
 
 
@@ -874,7 +870,7 @@ _X360 = {
                  {"nome": "PS", "forma": "circ", "x": 379, "y": 516, "r": 38, "texto": "X",
                   "cor": "#6fd36f"}],
 }
-_XONE = dict(
+_XSERIES_DESENHO = dict(
     _X360_DESENHO,
     meia=[(500, 76), (420, 72), (335, 64), (250, 66), (178, 86), (120, 128), (76, 196),
           (48, 296), (34, 404), (34, 510), (54, 595), (98, 640), (150, 630), (190, 584),
@@ -886,9 +882,6 @@ _XONE = dict(
                "cor": "#c9cdd6"},
               {"nome": "OPTIONS", "forma": "circ", "x": 585, "y": 235, "r": 18, "texto": "≡",
                "cor": "#c9cdd6"}])
-_XSERIES_DESENHO = dict(_XONE, cor="#e6e8ee", realce="#f4f5f8", claro=True,
-                pequenos=[dict(q, cor=("#2a2d34" if q["nome"] == "PS" else q["cor"]))
-                          for q in _XONE["pequenos"]])
 
 # Xbox Series: imagem única com as duas vistas (assets/xseries.png). É o controle da
 # geração atual (tem o botão Share de captura, que o controle virtual não tem).
@@ -914,30 +907,8 @@ _XSERIES = {
                  {"nome": "OPTIONS", "forma": "circ", "x": 430, "y": 507, "r": 17, "texto": "≡", "cor": "#c9cdd6"},
                  {"nome": "PS", "forma": "circ", "x": 376, "y": 430, "r": 31, "texto": "X", "cor": "#e6e8ee"}],
 }
-_XBOX = {
-    "bbox": (0, 0, 1000, 800),
-    "meia": [(500, 90), (400, 84), (300, 80), (210, 92), (140, 128), (90, 190), (52, 290),
-             (28, 410), (18, 540), (26, 660), (62, 740), (120, 780), (180, 762), (225, 700),
-             (262, 620), (320, 590), (400, 568), (500, 562)],
-    "cor": "#2a2d34", "realce": "#32363f", "claro": False,
-    "decor": [("oval", 500, 215, 62, "#1f6b2a", "#6fd36f", 4),
-              ("texto", 500, 215, "X", 60, "#b6f09a", True)],
-    "decor2": [],
-    "poligonos": [("L2", _LT, "LT", 22), ("R2", _esp(_LT, 500), "RT", 22)],
-    "dpad": {"x": 330, "y": 470, "arm": 50, "esp": 38, "rec": 0, "baixo": 50},
-    "faces": {"x": 745, "y": 255, "dx": 60, "dy": 60, "r": 33, "rec": 0, "estilo": "xbox"},
-    "sticks": {"L": (255, 250), "R": (600, 478), "cap": 46, "base": 64},
-    "pequenos": [{"nome": "SHARE", "forma": "circ", "x": 430, "y": 330, "r": 20, "texto": "◂",
-                  "cor": "#c9cdd6"},
-                 {"nome": "OPTIONS", "forma": "circ", "x": 570, "y": 330, "r": 20, "texto": "≡",
-                  "cor": "#c9cdd6"},
-                 {"nome": "L1", "forma": "circ", "x": 712, "y": 405, "r": 24, "texto": "W",
-                  "cor": "#c9cdd6"},
-                 {"nome": "R1", "forma": "circ", "x": 790, "y": 405, "r": 24, "texto": "Bk",
-                  "cor": "#c9cdd6"}],
-}
-SPECS = {"ps2": _PS2, "ps3": _PS3, "ds4": _DS4, "ps5": _PS5, "xbox": _XBOX,
-         "x360": _X360, "xone": _XONE, "xseries": _XSERIES}
+SPECS = {"ps2": _PS2, "ps3": _PS3, "ds4": _DS4, "ps5": _PS5,
+         "x360": _X360, "xseries": _XSERIES}
 
 
 # ---------------------------------------------------------------- interface gráfica
