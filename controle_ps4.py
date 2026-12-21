@@ -52,6 +52,26 @@ def fonte_eixo(i, sinal, repouso=0.0):
             "repouso": float(repouso)}
 
 
+def fontes_combo(lista):
+    """Normaliza um combo: aceita índices de botão (formato antigo) ou fontes completas."""
+    out = []
+    for f in lista or []:
+        if isinstance(f, dict) and f.get("tipo") in ("botao", "hat", "eixo"):
+            out.append(f)
+        elif isinstance(f, (int, float)) and not isinstance(f, bool):
+            out.append(fonte_botao(int(f)))
+    return out
+
+
+def chave_fonte(f):
+    """Identidade de uma entrada física (para saber se duas fontes são a mesma)."""
+    if f["tipo"] == "botao":
+        return ("botao", f["indice"])
+    if f["tipo"] == "hat":
+        return ("hat", f["indice"], f.get("x", 0), f.get("y", 0))
+    return ("eixo", f["indice"], f.get("sinal", 1))
+
+
 def direcoes_padrao():
     """Cada direção aponta para UMA entrada do controle físico (botão, hat ou eixo)."""
     def stick(h, v):
@@ -383,10 +403,14 @@ def valor_fonte(joy, f, zm=0.0):
     return 0.0
 
 
-def ler_direcoes(joy, sc):
+def ler_direcoes(joy, sc, suprimir=()):
     zm, dirs = sc["zona_morta"], sc["direcoes"]
-    return {g: {k: valor_fonte(joy, dirs.get(g, {}).get(k), zm) for k in DIRECOES}
-            for g in GRUPOS}
+
+    def val(f):
+        if f and suprimir and chave_fonte(f) in suprimir:
+            return 0.0                      # essa entrada está sendo usada por um combo agora
+        return valor_fonte(joy, f, zm)
+    return {g: {k: val(dirs.get(g, {}).get(k)) for k in DIRECOES} for g in GRUPOS}
 
 
 def ler_estado(joy, sc):
@@ -394,19 +418,17 @@ def ler_estado(joy, sc):
     botoes = {int(k): v.upper() for k, v in sc["botoes"].items()}
     nb = joy.get_numbuttons()
     suprimir, extras = set(), set()
-    for nome, idxs in (sc.get("combos") or {}).items():
-        try:
-            idxs = [int(x) for x in idxs]
-        except (TypeError, ValueError):
-            continue
-        if len(idxs) >= 2 and all(0 <= i < nb and joy.get_button(i) for i in idxs):
+    zm = sc["zona_morta"]
+    for nome, lista in (sc.get("combos") or {}).items():
+        fontes = fontes_combo(lista)
+        if len(fontes) >= 2 and all(valor_fonte(joy, f, zm) > 0.5 for f in fontes):
             extras.add(nome.upper())
-            suprimir.update(idxs)
+            suprimir.update(chave_fonte(f) for f in fontes)
     ativos = {nome for i, nome in botoes.items()
-              if i < nb and i not in suprimir and joy.get_button(i)} | extras
+              if i < nb and ("botao", i) not in suprimir and joy.get_button(i)} | extras
     ativos -= TIPOS.get(sc.get("tipo"), TIPOS["ds4"])["sem"]
     eixos = sc["eixos"]
-    dv = ler_direcoes(joy, sc)
+    dv = ler_direcoes(joy, sc, suprimir)
     d = dv["dpad"]
     est = {"botoes": ativos, "dirs": dv,
            "dpad": (int(d["direita"] > 0.5) - int(d["esquerda"] > 0.5),
@@ -418,6 +440,8 @@ def ler_estado(joy, sc):
         est[p + "y"] = max(-1.0, min(1.0, a["baixo"] - a["cima"]))
     for k in ("l2", "r2"):
         v = valor_gatilho(joy, eixos.get(k), sc)
+        if v is not None and any(c[0] == "eixo" and c[1] == eixos.get(k) for c in suprimir):
+            v = 0.0                          # gatilho analógico usado por um combo
         est[k] = v if v is not None else (1.0 if k.upper() in ativos else 0.0)
     return est
 
@@ -556,6 +580,26 @@ class Slot:
             return fonte_eixo(melhor, sinal, round(rep, 2) if abs(rep) > 0.3 else 0.0)
         return None
 
+    def _fontes_acionadas(self, joy):
+        """Todas as entradas físicas acionadas agora em relação ao repouso da captura."""
+        b, out = self.base, []
+        for i in range(min(joy.get_numbuttons(), len(b["botoes"]))):
+            if joy.get_button(i) and not b["botoes"][i]:
+                out.append(fonte_botao(i))
+        for i in range(min(joy.get_numhats(), len(b["hats"]))):
+            hx, hy = joy.get_hat(i)
+            bx, by = b["hats"][i]
+            if hx and hx != bx:
+                out.append(fonte_hat(i, hx, 0))
+            if hy and hy != by:
+                out.append(fonte_hat(i, 0, hy))
+        for i in range(min(joy.get_numaxes(), len(b["eixos"]))):
+            d = joy.get_axis(i) - b["eixos"][i]
+            if abs(d) > 0.6:
+                rep = b["eixos"][i]
+                out.append(fonte_eixo(i, 1 if d > 0 else -1, round(rep, 2) if abs(rep) > 0.3 else 0.0))
+        return out
+
     def verificar_captura(self, joy):
         tipo, chave = self.captura
         achado = None
@@ -572,15 +616,15 @@ class Slot:
                     break
             self.base["botoes"] = atual
         elif tipo == "combo":
-            # espera 2+ botões NOVOS apertados juntos e estáveis por ~0,35 s
-            seg = {i for i in range(min(joy.get_numbuttons(), len(self.base["botoes"])))
-                   if joy.get_button(i) and not self.base["botoes"][i]}
+            # espera 2+ entradas NOVAS (botão, direção do D-pad, gatilho/eixo) acionadas
+            # juntas e estáveis por ~0,35 s
+            seg = {chave_fonte(f): f for f in self._fontes_acionadas(joy)}
             if len(seg) < 2 or len(seg) > 4:
                 self._combo = None
-            elif self._combo is None or self._combo[0] != seg:
-                self._combo = (seg, time.time())
+            elif self._combo is None or self._combo[0] != set(seg):
+                self._combo = (set(seg), time.time())
             elif time.time() - self._combo[1] >= 0.35:
-                achado = sorted(seg)
+                achado = [seg[k] for k in sorted(seg, key=str)]
         elif tipo == "eixo":
             for i in range(joy.get_numaxes()):
                 if i in self.excluir:
@@ -1388,7 +1432,8 @@ def iniciar_gui(minimizado=False):
         def mapear_combo(self, nome):
             rot = self.rot(nome)
             self.iniciar_sequencia([("combo", nome,
-                "Segure ao mesmo tempo os 2 botões do controle físico que acionarão: %s" % rot)])
+                "Segure ao mesmo tempo 2 entradas do controle físico (botões, D-pad ou gatilho) "
+                "que acionarão: %s" % rot)])
 
         def mapear_clique(self, b3):
             lado = "ESQUERDO" if b3 == "L3" else "DIREITO"
@@ -1797,8 +1842,8 @@ def iniciar_gui(minimizado=False):
                 int(k) for k, v in self.sc["botoes"].items() if v == nome))
 
         def _txt_combo(self, nome):
-            ids = self.sc.get("combos", {}).get(nome)
-            return "+".join(str(i) for i in ids) if ids else ""
+            fs = fontes_combo(self.sc.get("combos", {}).get(nome))
+            return "+".join(str(f["indice"]) if f["tipo"] == "botao" else fonte_curta(f) for f in fs)
 
         def texto_parte(self, nome):
             c = self.sc
@@ -1940,7 +1985,7 @@ def iniciar_gui(minimizado=False):
                     self.iniciar_sequencia(seq)
                     return
                 menu.add_command(label="Mapear %s" % rot, command=lambda: self.iniciar_sequencia(seq))
-                menu.add_command(label="Mapear %s com 2 botões ao mesmo tempo (combo)" % rot,
+                menu.add_command(label="Mapear %s com 2 entradas ao mesmo tempo (combo)" % rot,
                                  command=lambda: self.mapear_combo(nome))
                 menu.add_separator()
                 menu.add_command(label="Limpar", command=lambda: self.limpar("botao", nome))
@@ -1955,7 +2000,7 @@ def iniciar_gui(minimizado=False):
                 menu.add_command(label="Mapear %s como gatilho analógico (puxe até o fim)" % rot,
                                  command=lambda: self.iniciar_sequencia(
                                      [("eixo", chave, "Puxe o gatilho %s até o fim" % rot)]))
-                menu.add_command(label="Mapear %s com 2 botões ao mesmo tempo (combo)" % rot,
+                menu.add_command(label="Mapear %s com 2 entradas ao mesmo tempo (combo)" % rot,
                                  command=lambda: self.mapear_combo(nome))
                 menu.add_separator()
                 menu.add_command(label="Limpar botão", command=lambda: self.limpar("botao", nome))
@@ -2046,8 +2091,15 @@ def iniciar_gui(minimizado=False):
                             aviso += " (saiu da direção %s do %s)" % (k, ROT_GRUPO[g])
             elif tipo == "combo":
                 self.sc["combos"][chave] = list(idx)
-                usados = sorted({self.rot(self.sc["botoes"][str(i)]) for i in idx
-                                 if str(i) in self.sc["botoes"]})
+                usados = set()
+                for f in idx:
+                    if f["tipo"] == "botao" and str(f["indice"]) in self.sc["botoes"]:
+                        usados.add(self.rot(self.sc["botoes"][str(f["indice"])]))
+                    for g in GRUPOS:
+                        for k, fd in self.sc["direcoes"][g].items():
+                            if fd and chave_fonte(fd) == chave_fonte(f):
+                                usados.add("%s %s" % (ROT_GRUPO[g], k))
+                usados = sorted(usados)
                 if usados:
                     aviso = (" — eles também são %s; juntos acionam só %s"
                              % (", ".join(usados), self.rot(chave)))
@@ -2068,7 +2120,7 @@ def iniciar_gui(minimizado=False):
             if tipo == "direcao":
                 desc = fonte_longa(idx)
             elif tipo == "combo":
-                desc = "combo %s = botões %s" % (self.rot(chave), " + ".join(str(i) for i in idx))
+                desc = "combo %s = %s" % (self.rot(chave), " + ".join(fonte_longa(f) for f in idx))
             else:
                 desc = "índice %d" % idx
             self.var_msg.set("Mapeado! (%s)%s. Salvo automaticamente." % (desc, aviso))
