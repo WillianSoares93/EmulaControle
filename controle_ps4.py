@@ -1106,6 +1106,7 @@ def iniciar_gui(minimizado=False):
             self.setas, self._estado_seta, self.dir_ativa = {}, {}, None
             self.seta_hover, self._ultimo_dirs, self._msg_hover = None, None, None
             self.grupo_hover, self.geo = None, {}
+            self.centro_ativo, self._ultimo_ativos = None, set()
             self._primeiro_passo = True
             self._vars_menu = []
             self.dispositivos = []
@@ -1228,7 +1229,28 @@ def iniciar_gui(minimizado=False):
                                              outline="white", width=2, state="hidden", tags=("seta",))
                     self.cv.tag_raise(tri, ov)
                     self.setas[(g, k)] = {"oval": ov, "tri": tri, "c": (ax, ay), "r": r}
+                if g != "dpad":     # botão central: configura o clique do analógico (L3 / R3)
+                    rc = max(7.0, R * 0.25)
+                    ov = self.cv.create_oval(cx - rc, cy - rc, cx + rc, cy + rc, fill=COR_SETA_VAZIA,
+                                             outline="white", width=2, state="hidden", tags=("seta",))
+                    tx = self.cv.create_text(cx, cy, text="L3" if g == "lstick" else "R3",
+                                             fill="white", font=("Segoe UI", 7, "bold"),
+                                             state="hidden", tags=("seta",))
+                    self.setas[(g, "centro")] = {"oval": ov, "tri": tx, "c": (cx, cy), "r": rc}
             self.cv.tag_raise("seta")
+
+        def _menu_clique(self, g, ev):
+            b3 = "L3" if g == "lstick" else "R3"
+            i = self._idx_botao(b3)
+            menu = tk.Menu(self, tearoff=0)
+            menu.add_command(label="Clique do analógico %s: %s" % (b3, "botão %s" % i if i else "não mapeado"),
+                             state="disabled")
+            menu.add_separator()
+            menu.add_command(label="Mapear clique %s (aperte o analógico no controle)" % b3,
+                             command=lambda: self.mapear_clique(b3))
+            menu.add_command(label="Limpar clique %s" % b3,
+                             command=lambda: self.limpar("botao", b3))
+            self.popup(menu, ev)
 
         def _grupos_visiveis(self):
             v = set()
@@ -1236,6 +1258,8 @@ def iniciar_gui(minimizado=False):
                 v.add(self.grupo_hover)
             if self.dir_ativa:
                 v.add(self.dir_ativa[0])
+            if self.centro_ativo:
+                v.add(self.centro_ativo)
             return v
 
         def _grupo_em(self, x, y):
@@ -1261,6 +1285,24 @@ def iniciar_gui(minimizado=False):
             vis = self._grupos_visiveis()
             for chave, d in self.setas.items():
                 g, k = chave
+                if k == "centro":
+                    b3 = "L3" if g == "lstick" else "R3"
+                    if self.centro_ativo == g:
+                        fill, tri = HOVER, "#333333"
+                    elif b3 in self._ultimo_ativos:
+                        fill, tri = COR_SETA_VIVA, "white"
+                    elif self._idx_botao(b3):
+                        fill, tri = COR_SETA, "white"
+                    else:
+                        fill, tri = COR_SETA_VAZIA, "#d0d4da"
+                    ol, w = (HOVER, 3) if (self.seta_hover == chave or self.centro_ativo == g) else ("white", 2)
+                    mostrar = "normal" if g in vis else "hidden"
+                    est = (fill, tri, ol, w, mostrar)
+                    if self._estado_seta.get(chave) != est:
+                        self.cv.itemconfig(d["oval"], fill=fill, outline=ol, width=w, state=mostrar)
+                        self.cv.itemconfig(d["tri"], fill=tri, state=mostrar)
+                        self._estado_seta[chave] = est
+                    continue
                 f = self.sc["direcoes"].get(g, {}).get(k)
                 v = dirs[g][k] if dirs else 0.0
                 if self.dir_ativa == chave:
@@ -1280,7 +1322,15 @@ def iniciar_gui(minimizado=False):
                     self._estado_seta[chave] = est
 
         def _dica_seta(self, chave):
-            if chave:
+            if chave and chave[1] == "centro":
+                g = chave[0]
+                b3 = "L3" if g == "lstick" else "R3"
+                i = self._idx_botao(b3)
+                if self.timer_captura is None:
+                    self._msg_hover = "%s, clique do analógico (%s): %s  (clique para configurar)" % (
+                        ROT_GRUPO[g], b3, "botão %s" % i if i else "não mapeado")
+                    self.var_msg.set(self._msg_hover)
+            elif chave:
                 g, k = chave
                 f = self.sc["direcoes"][g].get(k)
                 if self.timer_captura is None:
@@ -1292,8 +1342,9 @@ def iniciar_gui(minimizado=False):
                     self.var_msg.set(MSG_PADRAO)
                 self._msg_hover = None
 
-        def _set_dir_ativa(self, chave):
+        def _set_dir_ativa(self, chave, centro=None):
             self.dir_ativa = tuple(chave.split(".")) if chave else None
+            self.centro_ativo = centro
             self.atualizar_botoes_dir()
 
         # ---- mapear direção por direção
@@ -1332,7 +1383,7 @@ def iniciar_gui(minimizado=False):
             self.parte_ativa = None
             self.partes, self.sticks, self.dpad_rects = {}, {}, {}
             self.dir_ativa, self.seta_hover, self.setas = None, None, {}
-            self.grupo_hover, self.geo = None, {}
+            self.grupo_hover, self.geo, self.centro_ativo = None, {}, None
             self.hotspots, self.hover_nome, self.pressionados = [], None, set()
             self.modo_imagem = False
             self.cv.delete("all")
@@ -1375,6 +1426,9 @@ def iniciar_gui(minimizado=False):
         def _cv_clique(self, ev, direito):
             self._cv_mover(ev)                  # garante o estado de hover antes de decidir
             chave = self._seta_em(ev.x, ev.y)
+            if chave and chave[1] == "centro":  # botão central: opções do clique L3 / R3
+                self._menu_clique(chave[0], ev)
+                return
             if chave:                           # clique numa seta: mapeia / limpa essa direção
                 if direito:
                     self.limpar_direcao(*chave)
@@ -1412,7 +1466,9 @@ def iniciar_gui(minimizado=False):
             d = self.partes.get(nome)
             if not d:
                 return
-            if nome == self.parte_ativa:
+            if self.modo_imagem and nome in PARTE_GRUPO:
+                est = ("hidden", HOVER, 3)          # as setas já mostram o foco; sem anel em volta
+            elif nome == self.parte_ativa:
                 est = ("normal", HOVER, 4)
             elif nome == self.hover_nome:
                 est = ("normal", HOVER, 3)
@@ -1751,6 +1807,7 @@ def iniciar_gui(minimizado=False):
         def atualizar_visual(self, est):
             ativos = est["botoes"]
             self._ultimo_dirs = est.get("dirs")
+            self._ultimo_ativos = est["botoes"]
             self.atualizar_botoes_dir(self._ultimo_dirs)
             if self.modo_imagem:
                 novos = {n for n in self.partes if n in BOTOES_SIMPLES and n in ativos}
@@ -1906,7 +1963,8 @@ def iniciar_gui(minimizado=False):
                 parte = GRUPO_PARTE[chave.split(".")[0]]
             else:
                 parte = chave
-            self._set_dir_ativa(chave if tipo == "direcao" else None)
+            self._set_dir_ativa(chave if tipo == "direcao" else None,
+                                centro=(PARTE_GRUPO[parte] if tipo == "botao" and chave in ("L3", "R3") else None))
             self.marcar_ativa(parte)
             self.var_msg.set(instrucao + "   (10 s)")
             self.timer_captura = self.after(10000, self.timeout_captura)
