@@ -112,6 +112,9 @@ SLOT_PADRAO = {
     #   {"tipo": "hat",   "indice": H, "x": -1|0|1, "y": -1|0|1}
     #   {"tipo": "eixo",  "indice": A, "sinal": 1|-1, "repouso": 0.0}
     "direcoes": direcoes_padrao(),
+    # Combinações: um botão do controle virtual acionado por 2+ botões físicos apertados juntos.
+    #   {"START": [3, 5]}  -> apertar o botão 3 e o 5 ao mesmo tempo aciona o Start
+    "combos": {},
 }
 CONFIG_PADRAO = {
     "versao": 2,
@@ -390,7 +393,17 @@ def ler_estado(joy, sc):
     """Estado do controle físico já traduzido para nomes lógicos."""
     botoes = {int(k): v.upper() for k, v in sc["botoes"].items()}
     nb = joy.get_numbuttons()
-    ativos = {nome for i, nome in botoes.items() if i < nb and joy.get_button(i)}
+    suprimir, extras = set(), set()
+    for nome, idxs in (sc.get("combos") or {}).items():
+        try:
+            idxs = [int(x) for x in idxs]
+        except (TypeError, ValueError):
+            continue
+        if len(idxs) >= 2 and all(0 <= i < nb and joy.get_button(i) for i in idxs):
+            extras.add(nome.upper())
+            suprimir.update(idxs)
+    ativos = {nome for i, nome in botoes.items()
+              if i < nb and i not in suprimir and joy.get_button(i)} | extras
     ativos -= TIPOS.get(sc.get("tipo"), TIPOS["ds4"])["sem"]
     eixos = sc["eixos"]
     dv = ler_direcoes(joy, sc)
@@ -502,6 +515,7 @@ class Slot:
             self.liberado = False
         else:
             self.base = agora
+        self._combo = None
         self.captura = (tipo, chave)
         return True
 
@@ -557,6 +571,16 @@ class Slot:
                     achado = i
                     break
             self.base["botoes"] = atual
+        elif tipo == "combo":
+            # espera 2+ botões NOVOS apertados juntos e estáveis por ~0,35 s
+            seg = {i for i in range(min(joy.get_numbuttons(), len(self.base["botoes"])))
+                   if joy.get_button(i) and not self.base["botoes"][i]}
+            if len(seg) < 2 or len(seg) > 4:
+                self._combo = None
+            elif self._combo is None or self._combo[0] != seg:
+                self._combo = (seg, time.time())
+            elif time.time() - self._combo[1] >= 0.35:
+                achado = sorted(seg)
         elif tipo == "eixo":
             for i in range(joy.get_numaxes()):
                 if i in self.excluir:
@@ -1361,6 +1385,11 @@ def iniciar_gui(minimizado=False):
             self.iniciar_sequencia([("direcao", "%s.%s" % (g, k), self._instrucao_dir(g, k))
                                     for k in DIRECOES])
 
+        def mapear_combo(self, nome):
+            rot = self.rot(nome)
+            self.iniciar_sequencia([("combo", nome,
+                "Segure ao mesmo tempo os 2 botões do controle físico que acionarão: %s" % rot)])
+
         def mapear_clique(self, b3):
             lado = "ESQUERDO" if b3 == "L3" else "DIREITO"
             self.iniciar_sequencia([("botao", b3, "Aperte (clique) o analógico %s" % lado)])
@@ -1767,16 +1796,22 @@ def iniciar_gui(minimizado=False):
             return ",".join(str(i) for i in sorted(
                 int(k) for k, v in self.sc["botoes"].items() if v == nome))
 
+        def _txt_combo(self, nome):
+            ids = self.sc.get("combos", {}).get(nome)
+            return "+".join(str(i) for i in ids) if ids else ""
+
         def texto_parte(self, nome):
             c = self.sc
             if nome in BOTOES_SIMPLES:
-                return self._idx_botao(nome)
+                return " · ".join(t for t in (self._idx_botao(nome), self._txt_combo(nome)) if t)
             if nome in ("L2", "R2"):
                 p = []
                 b = self._idx_botao(nome)
                 e = c["eixos"].get(nome.lower())
                 if b:
                     p.append("botão " + b)
+                if self._txt_combo(nome):
+                    p.append("combo " + self._txt_combo(nome))
                 if e is not None:
                     p.append("eixo %d" % e)
                 return " / ".join(p)
@@ -1905,7 +1940,13 @@ def iniciar_gui(minimizado=False):
                     self.iniciar_sequencia(seq)
                     return
                 menu.add_command(label="Mapear %s" % rot, command=lambda: self.iniciar_sequencia(seq))
+                menu.add_command(label="Mapear %s com 2 botões ao mesmo tempo (combo)" % rot,
+                                 command=lambda: self.mapear_combo(nome))
+                menu.add_separator()
                 menu.add_command(label="Limpar", command=lambda: self.limpar("botao", nome))
+                if nome in self.sc["combos"]:
+                    menu.add_command(label="Limpar combo (%s)" % self._txt_combo(nome),
+                                     command=lambda: self.limpar("combo", nome))
             elif nome in ("L2", "R2"):
                 chave, rot = nome.lower(), self.rot(nome)
                 menu.add_command(label="Mapear %s como botão (aperte o gatilho)" % rot,
@@ -1914,9 +1955,14 @@ def iniciar_gui(minimizado=False):
                 menu.add_command(label="Mapear %s como gatilho analógico (puxe até o fim)" % rot,
                                  command=lambda: self.iniciar_sequencia(
                                      [("eixo", chave, "Puxe o gatilho %s até o fim" % rot)]))
+                menu.add_command(label="Mapear %s com 2 botões ao mesmo tempo (combo)" % rot,
+                                 command=lambda: self.mapear_combo(nome))
                 menu.add_separator()
                 menu.add_command(label="Limpar botão", command=lambda: self.limpar("botao", nome))
                 menu.add_command(label="Limpar eixo", command=lambda: self.limpar("eixo", chave))
+                if nome in self.sc["combos"]:
+                    menu.add_command(label="Limpar combo (%s)" % self._txt_combo(nome),
+                                     command=lambda: self.limpar("combo", nome))
             else:  # D-pad e analógicos: direção por direção
                 g = PARTE_GRUPO[nome]
                 for k in DIRECOES:
@@ -1998,6 +2044,13 @@ def iniciar_gui(minimizado=False):
                         if f and f.get("tipo") == "botao" and f["indice"] == idx:
                             self.sc["direcoes"][g][k] = None
                             aviso += " (saiu da direção %s do %s)" % (k, ROT_GRUPO[g])
+            elif tipo == "combo":
+                self.sc["combos"][chave] = list(idx)
+                usados = sorted({self.rot(self.sc["botoes"][str(i)]) for i in idx
+                                 if str(i) in self.sc["botoes"]})
+                if usados:
+                    aviso = (" — eles também são %s; juntos acionam só %s"
+                             % (", ".join(usados), self.rot(chave)))
             elif tipo == "eixo":
                 self.sc["eixos"][chave] = idx
                 self.excluir.add(idx)
@@ -2012,7 +2065,12 @@ def iniciar_gui(minimizado=False):
             self._set_dir_ativa(None)
             self.atualizar_rotulos()
             self.marcar_ativa(None)
-            desc = fonte_longa(idx) if tipo == "direcao" else "índice %d" % idx
+            if tipo == "direcao":
+                desc = fonte_longa(idx)
+            elif tipo == "combo":
+                desc = "combo %s = botões %s" % (self.rot(chave), " + ".join(str(i) for i in idx))
+            else:
+                desc = "índice %d" % idx
             self.var_msg.set("Mapeado! (%s)%s. Salvo automaticamente." % (desc, aviso))
             if self.sequencia:
                 self.after(450, self.proximo_passo)
@@ -2026,6 +2084,8 @@ def iniciar_gui(minimizado=False):
                     del self.sc["botoes"][k]
             elif tipo == "eixo":
                 self.sc["eixos"][chave] = None
+            elif tipo == "combo":
+                self.sc["combos"].pop(chave, None)
             salvar_config(self.app.cfg)
             self.atualizar_rotulos()
 
@@ -2040,7 +2100,7 @@ def iniciar_gui(minimizado=False):
 
         def restaurar(self):
             if messagebox.askyesno("Restaurar padrão", "Voltar o mapeamento deste controle ao padrão?"):
-                for k in ("botoes", "eixos", "direcoes", "zona_morta", "faixa_gatilhos"):
+                for k in ("botoes", "eixos", "direcoes", "combos", "zona_morta", "faixa_gatilhos"):
                     self.sc[k] = copiar(SLOT_PADRAO[k])
                 salvar_config(self.app.cfg)
                 self.atualizar_rotulos()
