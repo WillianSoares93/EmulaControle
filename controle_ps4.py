@@ -16,6 +16,7 @@ Uso:
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -202,47 +203,116 @@ def normalizar_slot(sc):
         sc["tipo"] = "ds4"
 
 
-def listar_processos():
-    """Nomes (minúsculos) dos programas em execução, ex.: {'eldenring.exe', 'chrome.exe'}."""
-    nomes = set()
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                               ctypes.POINTER(wintypes.DWORD)]
+    k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    return ctypes, wintypes, k32, PROCESSENTRY32W
+
+
+def _enumerar_processos():
+    """Lista de (nome_em_minúsculas, pid) dos programas em execução."""
+    out = []
     try:
         if os.name == "nt":
-            import ctypes
-            from ctypes import wintypes
-
-            class PROCESSENTRY32W(ctypes.Structure):
-                _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
-                            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
-                            ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-            k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-            k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-            k32.Process32FirstW.restype = wintypes.BOOL
-            k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-            k32.Process32NextW.restype = wintypes.BOOL
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            ctypes, wintypes, k32, PE = _kernel32()
             snap = k32.CreateToolhelp32Snapshot(0x2, 0)       # TH32CS_SNAPPROCESS
             if snap and snap != ctypes.c_void_p(-1).value:
-                e = PROCESSENTRY32W()
+                e = PE()
                 e.dwSize = ctypes.sizeof(e)
                 ok = k32.Process32FirstW(snap, ctypes.byref(e))
                 while ok:
-                    nomes.add(e.szExeFile.lower())
+                    out.append((e.szExeFile.lower(), e.th32ProcessID))
                     ok = k32.Process32NextW(snap, ctypes.byref(e))
                 k32.CloseHandle(snap)
         else:                                                  # (só para testes fora do Windows)
             for pid in os.listdir("/proc"):
                 if pid.isdigit():
                     try:
-                        nomes.add(os.path.basename(os.readlink("/proc/%s/exe" % pid)).lower())
+                        out.append((os.path.basename(os.readlink("/proc/%s/exe" % pid)).lower(), int(pid)))
                     except OSError:
                         pass
     except Exception:
         pass
-    return nomes
+    return out
+
+
+def listar_processos():
+    """Nomes (minúsculos) dos programas em execução, ex.: {'eldenring.exe', 'chrome.exe'}."""
+    return {nome for nome, _ in _enumerar_processos()}
+
+
+def caminho_do_programa(exe):
+    """Caminho completo de um programa que está aberto agora (ou None)."""
+    exe = exe.lower()
+    for nome, pid in _enumerar_processos():
+        if nome != exe:
+            continue
+        try:
+            if os.name == "nt":
+                ctypes, wintypes, k32, _ = _kernel32()
+                h = k32.OpenProcess(0x1000, False, pid)         # PROCESS_QUERY_LIMITED_INFORMATION
+                if h:
+                    try:
+                        buf = ctypes.create_unicode_buffer(1024)
+                        n = wintypes.DWORD(1024)
+                        if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                            return buf.value
+                    finally:
+                        k32.CloseHandle(h)
+            else:
+                return os.readlink("/proc/%d/exe" % pid)
+        except Exception:
+            continue
+    return None
+
+
+def abrir_jogo(destino):
+    """Abre um .exe ou um link (ex.: steam://rungameid/1245620). Devolve (ok, mensagem_de_erro)."""
+    destino = (destino or "").strip().strip('"')
+    if not destino:
+        return False, "Nenhum caminho definido para abrir este jogo."
+    try:
+        if "://" in destino:                                    # link de launcher (Steam, Epic...)
+            if hasattr(os, "startfile"):
+                os.startfile(destino)
+            else:
+                import webbrowser
+                webbrowser.open(destino)
+            return True, ""
+        if not os.path.exists(destino):
+            return False, "Arquivo não encontrado:\n%s" % destino
+        try:
+            subprocess.Popen([destino], cwd=os.path.dirname(destino) or None, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=(0x00000008 | 0x00000200) if os.name == "nt" else 0)
+        except OSError as e:
+            if getattr(e, "winerror", None) == 740 and hasattr(os, "startfile"):
+                os.startfile(destino)                           # o jogo pede administrador: o Windows pergunta
+            else:
+                return False, str(e)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
 
 
 def jogo_em_execucao(perfil, processos):
@@ -282,13 +352,15 @@ def carregar_config():
     if not isinstance(cfg.get("perfis"), dict) or not cfg["perfis"]:
         if not cfg.get("controles"):
             cfg["controles"] = [novo_slot(1)]
-        cfg["perfis"] = {PERFIL_PADRAO: {"jogos": [], "controles": cfg["controles"]}}
+        cfg["perfis"] = {PERFIL_PADRAO: {"jogos": [], "abrir": {}, "controles": cfg["controles"]}}
     for nome, pf in list(cfg["perfis"].items()):
         if not isinstance(pf, dict):
             pf = cfg["perfis"][nome] = {}
         if not isinstance(pf.get("jogos"), list):
             pf["jogos"] = []
         pf["jogos"] = [str(j).lower() for j in pf["jogos"]]
+        ab = pf.get("abrir") if isinstance(pf.get("abrir"), dict) else {}
+        pf["abrir"] = {str(k).lower(): str(v) for k, v in ab.items() if v}
         if not pf.get("controles"):
             pf["controles"] = [novo_slot(1)]
         for sc in pf["controles"]:
@@ -2318,8 +2390,8 @@ def iniciar_gui(minimizado=False):
                                                     ("Jogos…", self.gerenciar_jogos, 7)), start=2):
                 ttk.Button(perf, text=txt, width=larg, command=cmd).grid(row=0, column=col, padx=1)
             self.var_perfil_msg = tk.StringVar()
-            ttk.Label(perf, textvariable=self.var_perfil_msg, foreground="#5f6368", width=18, anchor="w"
-                      ).grid(row=0, column=7, sticky="w", padx=(6, 0))
+            ttk.Button(perf, text="▶ Jogar", width=9, command=self.abrir_jogo_do_perfil
+                       ).grid(row=0, column=7, padx=(8, 0))
             self.nb = ttk.Notebook(self)
             self.nb.grid(row=2, column=0, padx=4, pady=4)
 
@@ -2388,6 +2460,8 @@ def iniciar_gui(minimizado=False):
             self.cb_perfil["values"] = list(self.cfg["perfis"])
             self.cb_perfil.set(self.perfil_atual)
             self.var_perfil_msg.set(self._texto_status_perfil())
+            self.title("Emulador de Controles — Perfil: %s%s" % (
+                self.perfil_atual, " (automático: %s)" % self.jogo_detectado if self.jogo_detectado else ""))
 
         def _mudou_perfil_auto(self):
             self.cfg["perfil_automatico"] = bool(self.var_perfil_auto.get())
@@ -2463,14 +2537,15 @@ def iniciar_gui(minimizado=False):
         def novo_perfil(self):
             nome = self._pedir_nome("Nome do novo perfil (por exemplo, o nome do jogo):")
             if nome:
-                self.cfg["perfis"][nome] = {"jogos": [], "controles": [novo_slot(1)]}
+                self.cfg["perfis"][nome] = {"jogos": [], "abrir": {}, "controles": [novo_slot(1)]}
                 self._ir_para_manual(nome)
 
         def duplicar_perfil(self):
             atual = self.perfil_atual
             nome = self._pedir_nome("Nome da cópia de “%s”:" % atual, "Cópia de %s" % atual)
             if nome:
-                self.cfg["perfis"][nome] = {"jogos": [], "controles": copiar(self.cfg["perfis"][atual]["controles"])}
+                self.cfg["perfis"][nome] = {"jogos": [], "abrir": {},
+                                        "controles": copiar(self.cfg["perfis"][atual]["controles"])}
                 self._ir_para_manual(nome)
 
         def renomear_perfil(self):
@@ -2503,34 +2578,82 @@ def iniciar_gui(minimizado=False):
             salvar_config(self.cfg)
             self.trocar_perfil(self.cfg["perfil"])
 
-        def vincular_jogo(self, exe, confirmar=True, parent=None):
-            """Vincula um programa (.exe) ao perfil atual. Devolve True se vinculou."""
+        def vincular_jogo(self, exe, confirmar=True, parent=None, caminho=None):
+            """Vincula um programa (.exe) ao perfil atual; `caminho` diz como abri-lo.
+            Devolve True se algo mudou."""
             exe = str(exe).strip().strip('"').replace("\\", "/").split("/")[-1].lower()
             if not exe:
                 return False
             if "." not in exe:
                 exe += ".exe"
             atual = self.perfil_atual
+            pf = self.cfg["perfis"][atual]
             dono = next((n for n, q in self.cfg["perfis"].items() if exe in q["jogos"]), None)
             if dono == atual:
+                if caminho and pf["abrir"].get(exe) != caminho:
+                    pf["abrir"][exe] = caminho
+                    salvar_config(self.cfg)
+                    return True
                 return False
             if dono and confirmar and not messagebox.askyesno(
                     "Jogo já vinculado", "“%s” já ativa o perfil “%s”.\nMover para “%s”?" % (exe, dono, atual),
                     parent=parent or self):
                 return False
+            herdado = None
             if dono:
                 self.cfg["perfis"][dono]["jogos"].remove(exe)
-            self.cfg["perfis"][atual]["jogos"].append(exe)
+                herdado = self.cfg["perfis"][dono]["abrir"].pop(exe, None)
+            pf["jogos"].append(exe)
+            if caminho or herdado:
+                pf["abrir"][exe] = caminho or herdado
             salvar_config(self.cfg)
             self.var_perfil_msg.set(self._texto_status_perfil())
             return True
 
+        def definir_caminho(self, exe, caminho):
+            """Define (ou limpa, se vazio) o que abre o jogo: caminho do .exe ou link."""
+            pf = self.cfg["perfis"][self.perfil_atual]
+            caminho = (caminho or "").strip().strip('"')
+            if caminho:
+                pf["abrir"][exe] = caminho
+            else:
+                pf["abrir"].pop(exe, None)
+            salvar_config(self.cfg)
+
         def desvincular_jogo(self, exe):
-            jogos = self.cfg["perfis"][self.perfil_atual]["jogos"]
-            if exe in jogos:
-                jogos.remove(exe)
+            pf = self.cfg["perfis"][self.perfil_atual]
+            if exe in pf["jogos"]:
+                pf["jogos"].remove(exe)
+                pf["abrir"].pop(exe, None)
                 salvar_config(self.cfg)
                 self.var_perfil_msg.set(self._texto_status_perfil())
+
+        # ---- abrir o jogo
+        def _abrir(self, exe, destino):
+            ok, erro = abrir_jogo(destino)
+            if ok:
+                self.title("Emulador de Controles — abrindo %s…" % exe)
+                self.after(4000, self._atualizar_perfis_ui)
+            else:
+                messagebox.showerror("Abrir jogo", erro, parent=self)
+
+        def abrir_jogo_do_perfil(self):
+            pf = self.cfg["perfis"][self.perfil_atual]
+            opcoes = [(exe, pf["abrir"][exe]) for exe in pf["jogos"] if pf["abrir"].get(exe)]
+            if not opcoes:
+                messagebox.showinfo(
+                    "Abrir jogo", "Este perfil ainda não sabe como abrir o jogo.\n\nNa próxima janela, "
+                    "vincule o jogo com “Procurar .exe…” (ou use “Definir como abrir…” para um link da Steam/Epic).",
+                    parent=self)
+                self.gerenciar_jogos()
+            elif len(opcoes) == 1:
+                self._abrir(*opcoes[0])
+            else:
+                menu = tk.Menu(self, tearoff=0)
+                for exe, destino in opcoes:
+                    menu.add_command(label="Abrir %s" % exe, command=lambda e=exe, d=destino: self._abrir(e, d))
+                self._menu_jogos = menu
+                menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
 
         def _escolher_processo(self, pai, ao_escolher):
             ignorar = {"system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
@@ -2573,46 +2696,91 @@ def iniciar_gui(minimizado=False):
             dlg.title("Jogos do perfil “%s”" % nome)
             dlg.transient(self)
             dlg.resizable(False, False)
-            ttk.Label(dlg, justify="left", wraplength=430,
+            ttk.Label(dlg, justify="left", wraplength=470,
                       text="Quando um destes programas estiver aberto, o perfil “%s” é ativado sozinho "
-                           "e o programa volta ao perfil anterior quando o jogo fechar. Use o nome do .exe "
-                           "do jogo (o mesmo que aparece no Gerenciador de Tarefas)." % nome
+                           "e o programa volta ao perfil anterior quando o jogo fechar. Os marcados com ▶ "
+                           "também podem ser abertos pelo botão “▶ Jogar”." % nome
                       ).grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 6), sticky="w")
-            lb = tk.Listbox(dlg, height=7, width=38, exportselection=False)
-            lb.grid(row=1, column=0, rowspan=4, padx=(10, 6), pady=4)
+            lb = tk.Listbox(dlg, height=7, width=36, exportselection=False)
+            lb.grid(row=1, column=0, rowspan=6, padx=(10, 6), pady=4)
+            destino = tk.StringVar()
+            tk.Label(dlg, textvariable=destino, fg="#5f6368", wraplength=470, justify="left", height=2,
+                     anchor="nw").grid(row=7, column=0, columnspan=2, padx=10, sticky="w")
+
+            def jogos():
+                return self.cfg["perfis"][nome]["jogos"]
 
             def recarregar():
                 lb.delete(0, "end")
-                for j in self.cfg["perfis"][nome]["jogos"]:
-                    lb.insert("end", j)
+                for j in jogos():
+                    lb.insert("end", ("▶ " if self.cfg["perfis"][nome]["abrir"].get(j) else "    ") + j)
+                mostrar()
 
-            def adicionar(exe):
-                if self.vincular_jogo(exe, parent=dlg):
+            def selecionado():
+                sel = lb.curselection()
+                return jogos()[sel[0]] if sel else None
+
+            def mostrar(_ev=None):
+                j = selecionado()
+                if j is None:
+                    destino.set("")
+                else:
+                    d = self.cfg["perfis"][nome]["abrir"].get(j)
+                    destino.set("Abre: %s" % d if d else "Sem caminho para abrir. Use “Definir como abrir…”.")
+            lb.bind("<<ListboxSelect>>", mostrar)
+
+            def adicionar(exe, caminho=None):
+                if self.vincular_jogo(exe, parent=dlg, caminho=caminho):
                     recarregar()
 
             def procurar():
                 caminho = filedialog.askopenfilename(parent=dlg, title="Escolha o .exe do jogo",
                                                      filetypes=[("Programas", "*.exe"), ("Todos", "*.*")])
                 if caminho:
-                    adicionar(caminho)
+                    adicionar(caminho, caminho)
+
+            def de_processo(exe):
+                adicionar(exe, caminho_do_programa(exe))
+
+            def definir():
+                j = selecionado()
+                if not j:
+                    return
+                atual = self.cfg["perfis"][nome]["abrir"].get(j, "")
+                novo = simpledialog.askstring(
+                    "Definir como abrir", "Caminho do .exe ou link para abrir “%s”\n"
+                    "(ex.: C:\\Jogos\\jogo.exe  ou  steam://rungameid/1245620).\nDeixe vazio para remover." % j,
+                    initialvalue=atual, parent=dlg)
+                if novo is not None:
+                    self.definir_caminho(j, novo)
+                    recarregar()
+
+            def abrir_sel():
+                j = selecionado()
+                if j:
+                    self._abrir(j, self.cfg["perfis"][nome]["abrir"].get(j))
 
             def remover():
-                sel = lb.curselection()
-                if sel:
-                    self.desvincular_jogo(lb.get(sel[0]))
+                j = selecionado()
+                if j:
+                    self.desvincular_jogo(j)
                     recarregar()
-            ttk.Button(dlg, text="Procurar .exe…", width=26, command=procurar).grid(row=1, column=1, padx=(0, 10), pady=2)
-            ttk.Button(dlg, text="Escolher de um programa aberto…", width=26,
-                       command=lambda: self._escolher_processo(dlg, adicionar)).grid(row=2, column=1, padx=(0, 10), pady=2)
-            ttk.Button(dlg, text="Remover selecionado", width=26, command=remover).grid(row=3, column=1, padx=(0, 10), pady=2)
+            larg = 27
+            for i, (txt, cmd) in enumerate((("Procurar .exe…", procurar),
+                                            ("Escolher de um programa aberto…",
+                                             lambda: self._escolher_processo(dlg, de_processo)),
+                                            ("Definir como abrir…", definir),
+                                            ("▶ Abrir o selecionado", abrir_sel),
+                                            ("Remover selecionado", remover)), start=1):
+                ttk.Button(dlg, text=txt, width=larg, command=cmd).grid(row=i, column=1, padx=(0, 10), pady=2)
             manual = tk.StringVar()
             fr = ttk.Frame(dlg)
-            fr.grid(row=5, column=0, columnspan=2, padx=10, pady=(4, 2), sticky="ew")
-            ttk.Label(fr, text="Digitar o nome:").pack(side="left")
-            ttk.Entry(fr, textvariable=manual, width=26).pack(side="left", padx=6)
+            fr.grid(row=8, column=0, columnspan=2, padx=10, pady=(4, 2), sticky="ew")
+            ttk.Label(fr, text="Digitar o nome do .exe:").pack(side="left")
+            ttk.Entry(fr, textvariable=manual, width=22).pack(side="left", padx=6)
             ttk.Button(fr, text="Adicionar", width=10,
                        command=lambda: (adicionar(manual.get()), manual.set(""))).pack(side="left")
-            ttk.Button(dlg, text="Fechar", command=dlg.destroy).grid(row=6, column=0, columnspan=2, pady=10)
+            ttk.Button(dlg, text="Fechar", command=dlg.destroy).grid(row=9, column=0, columnspan=2, pady=10)
             recarregar()
             self._dlg_jogos = dlg
             return dlg
