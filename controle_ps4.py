@@ -178,6 +178,92 @@ def migrar(velho):
             "ativar_ao_abrir": velho.get("ativar_ao_abrir", True), "controles": [sc]}
 
 
+PERFIL_PADRAO = "Padrão"
+
+
+def normalizar_slot(sc):
+    """Completa/converte a configuração de UM controle (versões antigas incluídas)."""
+    if any(k in sc for k in ("dpad_hat", "dpad_botoes", "inverter")):
+        sc["direcoes"] = converter_direcoes_antigas(sc)     # config da versão anterior
+        for k in ("dpad_hat", "dpad_botoes", "inverter"):
+            sc.pop(k, None)
+        for k in ("lx", "ly", "rx", "ry"):
+            (sc.get("eixos") or {}).pop(k, None)
+    completar(sc, SLOT_PADRAO)
+    if not isinstance(sc.get("direcoes"), dict):
+        sc["direcoes"] = direcoes_padrao()
+    for g in GRUPOS:
+        if not isinstance(sc["direcoes"].get(g), dict):
+            sc["direcoes"][g] = {k: None for k in DIRECOES}
+        for k in DIRECOES:
+            sc["direcoes"][g].setdefault(k, None)
+    sc["tipo"] = {"xone": "xseries", "xbox": "x360"}.get(sc.get("tipo"), sc.get("tipo"))
+    if sc.get("tipo") not in TIPOS:
+        sc["tipo"] = "ds4"
+
+
+def listar_processos():
+    """Nomes (minúsculos) dos programas em execução, ex.: {'eldenring.exe', 'chrome.exe'}."""
+    nomes = set()
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                            ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+            k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+            k32.Process32FirstW.restype = wintypes.BOOL
+            k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+            k32.Process32NextW.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            snap = k32.CreateToolhelp32Snapshot(0x2, 0)       # TH32CS_SNAPPROCESS
+            if snap and snap != ctypes.c_void_p(-1).value:
+                e = PROCESSENTRY32W()
+                e.dwSize = ctypes.sizeof(e)
+                ok = k32.Process32FirstW(snap, ctypes.byref(e))
+                while ok:
+                    nomes.add(e.szExeFile.lower())
+                    ok = k32.Process32NextW(snap, ctypes.byref(e))
+                k32.CloseHandle(snap)
+        else:                                                  # (só para testes fora do Windows)
+            for pid in os.listdir("/proc"):
+                if pid.isdigit():
+                    try:
+                        nomes.add(os.path.basename(os.readlink("/proc/%s/exe" % pid)).lower())
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    return nomes
+
+
+def jogo_em_execucao(perfil, processos):
+    """Primeiro programa vinculado a este perfil que está aberto agora (ou None)."""
+    for j in perfil.get("jogos", []):
+        if j.lower() in processos:
+            return j
+    return None
+
+
+def escolher_perfil_automatico(cfg, processos, ignorar=None):
+    """(nome_do_perfil, exe) do primeiro perfil cujo jogo está aberto, ou None."""
+    for nome, pf in cfg["perfis"].items():
+        if nome == ignorar:
+            continue
+        j = jogo_em_execucao(pf, processos)
+        if j:
+            return nome, j
+    return None
+
+
 def carregar_config():
     cfg = None
     if os.path.exists(ARQUIVO_CONFIG):
@@ -188,38 +274,40 @@ def carregar_config():
             cfg = None
     if not isinstance(cfg, dict):
         cfg = copiar(CONFIG_PADRAO)
-    elif "controles" not in cfg:
+    elif "controles" not in cfg and "perfis" not in cfg:
         cfg = migrar(cfg)
     for k in ("versao", "frequencia_hz", "ativar_ao_abrir"):
         cfg.setdefault(k, CONFIG_PADRAO[k])
-    if not cfg.get("controles"):
-        cfg["controles"] = [novo_slot(1)]
-    for i, sc in enumerate(cfg["controles"]):
-        if any(k in sc for k in ("dpad_hat", "dpad_botoes", "inverter")):
-            sc["direcoes"] = converter_direcoes_antigas(sc)     # config da versão anterior
-            for k in ("dpad_hat", "dpad_botoes", "inverter"):
-                sc.pop(k, None)
-            for k in ("lx", "ly", "rx", "ry"):
-                (sc.get("eixos") or {}).pop(k, None)
-        completar(sc, SLOT_PADRAO)
-        if not isinstance(sc.get("direcoes"), dict):
-            sc["direcoes"] = direcoes_padrao()
-        for g in GRUPOS:
-            if not isinstance(sc["direcoes"].get(g), dict):
-                sc["direcoes"][g] = {k: None for k in DIRECOES}
-            for k in DIRECOES:
-                sc["direcoes"][g].setdefault(k, None)
-        sc["tipo"] = {"xone": "xseries", "xbox": "x360"}.get(sc.get("tipo"), sc.get("tipo"))
-        if sc.get("tipo") not in TIPOS:
-            sc["tipo"] = "ds4"
+    # perfis: cada um guarda um conjunto completo de controles e os jogos que o ativam sozinho
+    if not isinstance(cfg.get("perfis"), dict) or not cfg["perfis"]:
+        if not cfg.get("controles"):
+            cfg["controles"] = [novo_slot(1)]
+        cfg["perfis"] = {PERFIL_PADRAO: {"jogos": [], "controles": cfg["controles"]}}
+    for nome, pf in list(cfg["perfis"].items()):
+        if not isinstance(pf, dict):
+            pf = cfg["perfis"][nome] = {}
+        if not isinstance(pf.get("jogos"), list):
+            pf["jogos"] = []
+        pf["jogos"] = [str(j).lower() for j in pf["jogos"]]
+        if not pf.get("controles"):
+            pf["controles"] = [novo_slot(1)]
+        for sc in pf["controles"]:
+            normalizar_slot(sc)
+    cfg.setdefault("perfil_automatico", True)
+    if cfg.get("perfil") not in cfg["perfis"]:
+        cfg["perfil"] = next(iter(cfg["perfis"]))
+    cfg["controles"] = cfg["perfis"][cfg["perfil"]]["controles"]   # perfil em uso (mesma lista)
     salvar_config(cfg)
     return cfg
 
 
 def salvar_config(cfg):
+    dados = dict(cfg)
+    if "perfis" in dados:
+        dados.pop("controles", None)        # os controles ficam dentro de cada perfil
     try:
         with open(ARQUIVO_CONFIG, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            json.dump(dados, f, indent=2, ensure_ascii=False)
     except OSError:
         pass
 
@@ -1152,7 +1240,7 @@ def fonte_longa(f):
 
 def iniciar_gui(minimizado=False):
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
 
     def misturar(c1, c2, t):
         t = max(0.0, min(1.0, t))
@@ -2197,21 +2285,49 @@ def iniciar_gui(minimizado=False):
             self.motor = Motor(self.cfg, self.fila)
             self.paineis = {}
             self.dispositivos = []
+            self.perfil_atual = self.cfg["perfil"]
+            self.jogo_detectado, self._ignorar_auto = None, None
+            if self.cfg.get("perfil_automatico", True):     # jogo já aberto ao iniciar
+                alvo = escolher_perfil_automatico(self.cfg, listar_processos())
+                if alvo:
+                    self.perfil_atual, self.jogo_detectado = alvo
+                    self.cfg["controles"] = self.cfg["perfis"][alvo[0]]["controles"]
 
             barra = ttk.Frame(self)
             barra.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 0))
             ttk.Button(barra, text="＋ Adicionar controle", command=self.adicionar).grid(row=0, column=0)
             ttk.Button(barra, text="Remover controle atual", command=self.remover).grid(row=0, column=1, padx=6)
+            self.var_perfil_auto = tk.BooleanVar(value=self.cfg.get("perfil_automatico", True))
             self.var_auto = tk.BooleanVar(value=self.cfg.get("ativar_ao_abrir", True))
-            ttk.Checkbutton(barra, text="Ativar os controles virtuais ao abrir o programa",
+            ttk.Checkbutton(barra, text="Ativar ao abrir",
                             variable=self.var_auto, command=self._mudou_auto
-                            ).grid(row=0, column=2, padx=12)
+                            ).grid(row=0, column=2, padx=(12, 6))
+            ttk.Checkbutton(barra, text="Trocar de perfil ao abrir o jogo",
+                            variable=self.var_perfil_auto, command=self._mudou_perfil_auto
+                            ).grid(row=0, column=3, padx=6)
+            # ---- perfis (um conjunto de mapeamentos por jogo)
+            perf = ttk.Frame(self)
+            perf.grid(row=1, column=0, sticky="ew", padx=8, pady=(6, 0))
+            ttk.Label(perf, text="Perfil:").grid(row=0, column=0)
+            self.cb_perfil = ttk.Combobox(perf, width=18, state="readonly")
+            self.cb_perfil.grid(row=0, column=1, padx=6)
+            self.cb_perfil.bind("<<ComboboxSelected>>", self._escolheu_perfil)
+            for col, (txt, cmd, larg) in enumerate((("Novo", self.novo_perfil, 6), ("Duplicar", self.duplicar_perfil, 8),
+                                                    ("Renomear", self.renomear_perfil, 9),
+                                                    ("Excluir", self.excluir_perfil, 7),
+                                                    ("Jogos…", self.gerenciar_jogos, 7)), start=2):
+                ttk.Button(perf, text=txt, width=larg, command=cmd).grid(row=0, column=col, padx=1)
+            self.var_perfil_msg = tk.StringVar()
+            ttk.Label(perf, textvariable=self.var_perfil_msg, foreground="#5f6368", width=18, anchor="w"
+                      ).grid(row=0, column=7, sticky="w", padx=(6, 0))
             self.nb = ttk.Notebook(self)
-            self.nb.grid(row=1, column=0, padx=4, pady=4)
+            self.nb.grid(row=2, column=0, padx=4, pady=4)
 
             for sc in self.cfg["controles"]:
                 self._criar_painel(sc, self.var_auto.get())
+            self._atualizar_perfis_ui()
             self.motor.start()
+            self.after(2000, self._verificar_jogos)
             self.protocol("WM_DELETE_WINDOW", self.fechar)
             self.after(40, self.processar_fila)
             if minimizado:
@@ -2258,6 +2374,248 @@ def iniciar_gui(minimizado=False):
             self.nb.forget(painel)
             del self.paineis[painel.uid]
             painel.destroy()
+
+        # ------------------------------------------------ perfis por jogo
+        def _texto_status_perfil(self):
+            if self.jogo_detectado:
+                t = "Auto: %s" % self.jogo_detectado
+            else:
+                jogos = self.cfg["perfis"][self.perfil_atual].get("jogos", [])
+                t = ("Jogos: " + ", ".join(jogos)) if jogos else "Sem jogo vinculado"
+            return t if len(t) <= 22 else t[:21] + "…"
+
+        def _atualizar_perfis_ui(self):
+            self.cb_perfil["values"] = list(self.cfg["perfis"])
+            self.cb_perfil.set(self.perfil_atual)
+            self.var_perfil_msg.set(self._texto_status_perfil())
+
+        def _mudou_perfil_auto(self):
+            self.cfg["perfil_automatico"] = bool(self.var_perfil_auto.get())
+            salvar_config(self.cfg)
+
+        def trocar_perfil(self, nome, jogo=None):
+            """Ativa o perfil: recria as abas e os controles virtuais com os mapeamentos dele."""
+            if nome not in self.cfg["perfis"]:
+                return
+            self.jogo_detectado = jogo
+            if nome == self.perfil_atual:
+                self._atualizar_perfis_ui()
+                return
+            antes = [pn.slot.ativo for pn in self.paineis.values()]
+            for pn in list(self.paineis.values()):
+                pn.cancelar_timer()
+                self.motor.remover_slot(pn.uid)
+                self.nb.forget(pn)
+                pn.destroy()
+            self.paineis.clear()
+            self.perfil_atual = nome
+            self.cfg["controles"] = self.cfg["perfis"][nome]["controles"]
+            for i, sc in enumerate(self.cfg["controles"]):
+                self._criar_painel(sc, antes[i] if i < len(antes) else self.var_auto.get())
+            if self.paineis:
+                self.nb.select(next(iter(self.paineis.values())))
+            self._atualizar_perfis_ui()
+
+        def _ir_para_manual(self, nome):
+            """O usuário escolheu o perfil (vale também enquanto um jogo automático está aberto)."""
+            if self.jogo_detectado:
+                self._ignorar_auto = self.perfil_atual
+            self.cfg["perfil"] = nome
+            salvar_config(self.cfg)
+            self.trocar_perfil(nome)
+
+        def _escolheu_perfil(self, _ev=None):
+            nome = self.cb_perfil.get()
+            if nome != self.perfil_atual:
+                self._ir_para_manual(nome)
+
+        def _verificar_jogos(self):
+            try:
+                if self.var_perfil_auto.get() and not any(pn.timer_captura for pn in self.paineis.values()):
+                    procs = listar_processos()
+                    if self._ignorar_auto and not jogo_em_execucao(
+                            self.cfg["perfis"].get(self._ignorar_auto, {}), procs):
+                        self._ignorar_auto = None
+                    alvo = escolher_perfil_automatico(self.cfg, procs, self._ignorar_auto)
+                    if alvo:
+                        if alvo[0] != self.perfil_atual or alvo[1] != self.jogo_detectado:
+                            self.trocar_perfil(alvo[0], alvo[1])
+                    elif self.jogo_detectado:                 # o jogo fechou: volta ao perfil escolhido
+                        self.trocar_perfil(self.cfg["perfil"])
+            except Exception:
+                pass
+            self.after(2000, self._verificar_jogos)
+
+        def _pedir_nome(self, titulo, inicial=""):
+            while True:
+                nome = simpledialog.askstring("Perfil", titulo, initialvalue=inicial, parent=self)
+                if nome is None:
+                    return None
+                nome = nome.strip()
+                if not nome:
+                    continue
+                if nome in self.cfg["perfis"]:
+                    messagebox.showwarning("Perfil", "Já existe um perfil com esse nome.", parent=self)
+                    inicial = nome
+                    continue
+                return nome
+
+        def novo_perfil(self):
+            nome = self._pedir_nome("Nome do novo perfil (por exemplo, o nome do jogo):")
+            if nome:
+                self.cfg["perfis"][nome] = {"jogos": [], "controles": [novo_slot(1)]}
+                self._ir_para_manual(nome)
+
+        def duplicar_perfil(self):
+            atual = self.perfil_atual
+            nome = self._pedir_nome("Nome da cópia de “%s”:" % atual, "Cópia de %s" % atual)
+            if nome:
+                self.cfg["perfis"][nome] = {"jogos": [], "controles": copiar(self.cfg["perfis"][atual]["controles"])}
+                self._ir_para_manual(nome)
+
+        def renomear_perfil(self):
+            velho = self.perfil_atual
+            nome = self._pedir_nome("Novo nome para “%s”:" % velho, velho)
+            if not nome:
+                return
+            self.cfg["perfis"] = {(nome if k == velho else k): v for k, v in self.cfg["perfis"].items()}
+            self.perfil_atual = nome
+            if self.cfg["perfil"] == velho:
+                self.cfg["perfil"] = nome
+            if self._ignorar_auto == velho:
+                self._ignorar_auto = nome
+            salvar_config(self.cfg)
+            self._atualizar_perfis_ui()
+
+        def excluir_perfil(self):
+            nome = self.perfil_atual
+            if len(self.cfg["perfis"]) <= 1:
+                messagebox.showinfo("Perfil", "É preciso manter pelo menos um perfil.", parent=self)
+                return
+            if not messagebox.askyesno("Excluir perfil", "Excluir o perfil “%s” e todos os mapeamentos dele?" % nome,
+                                       parent=self):
+                return
+            del self.cfg["perfis"][nome]
+            if self.cfg["perfil"] == nome:
+                self.cfg["perfil"] = next(iter(self.cfg["perfis"]))
+            if self._ignorar_auto == nome:
+                self._ignorar_auto = None
+            salvar_config(self.cfg)
+            self.trocar_perfil(self.cfg["perfil"])
+
+        def vincular_jogo(self, exe, confirmar=True, parent=None):
+            """Vincula um programa (.exe) ao perfil atual. Devolve True se vinculou."""
+            exe = str(exe).strip().strip('"').replace("\\", "/").split("/")[-1].lower()
+            if not exe:
+                return False
+            if "." not in exe:
+                exe += ".exe"
+            atual = self.perfil_atual
+            dono = next((n for n, q in self.cfg["perfis"].items() if exe in q["jogos"]), None)
+            if dono == atual:
+                return False
+            if dono and confirmar and not messagebox.askyesno(
+                    "Jogo já vinculado", "“%s” já ativa o perfil “%s”.\nMover para “%s”?" % (exe, dono, atual),
+                    parent=parent or self):
+                return False
+            if dono:
+                self.cfg["perfis"][dono]["jogos"].remove(exe)
+            self.cfg["perfis"][atual]["jogos"].append(exe)
+            salvar_config(self.cfg)
+            self.var_perfil_msg.set(self._texto_status_perfil())
+            return True
+
+        def desvincular_jogo(self, exe):
+            jogos = self.cfg["perfis"][self.perfil_atual]["jogos"]
+            if exe in jogos:
+                jogos.remove(exe)
+                salvar_config(self.cfg)
+                self.var_perfil_msg.set(self._texto_status_perfil())
+
+        def _escolher_processo(self, pai, ao_escolher):
+            ignorar = {"system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
+                       "lsass.exe", "svchost.exe", "winlogon.exe", "fontdrvhost.exe", "dwm.exe",
+                       "explorer.exe", "conhost.exe", "taskhostw.exe", "runtimebroker.exe", "sihost.exe",
+                       "searchhost.exe", "ctfmon.exe", "spoolsv.exe", "audiodg.exe", "dllhost.exe",
+                       "wmiprvse.exe", "system idle process", "memory compression", "secure system",
+                       "python.exe", "pythonw.exe", "controle_ps4.exe", "[system process]"}
+            todos = sorted(n for n in listar_processos() if n not in ignorar)
+            dlg = tk.Toplevel(pai)
+            dlg.title("Programas abertos")
+            dlg.transient(pai)
+            ttk.Label(dlg, justify="left", text="Abra o jogo e escolha o programa dele na lista.\n"
+                      "Digite para filtrar.").grid(row=0, column=0, padx=10, pady=(10, 4), sticky="w")
+            filtro = tk.StringVar()
+            ttk.Entry(dlg, textvariable=filtro, width=40).grid(row=1, column=0, padx=10, sticky="ew")
+            lb = tk.Listbox(dlg, height=14, width=40, exportselection=False)
+            lb.grid(row=2, column=0, padx=10, pady=6)
+
+            def encher(*_):
+                lb.delete(0, "end")
+                for n in todos:
+                    if filtro.get().strip().lower() in n:
+                        lb.insert("end", n)
+            filtro.trace_add("write", encher)
+            encher()
+
+            def ok(_ev=None):
+                sel = lb.curselection()
+                if sel:
+                    ao_escolher(lb.get(sel[0]))
+                    dlg.destroy()
+            lb.bind("<Double-Button-1>", ok)
+            ttk.Button(dlg, text="Usar este programa", command=ok).grid(row=3, column=0, pady=(0, 10))
+            return dlg
+
+        def gerenciar_jogos(self):
+            nome = self.perfil_atual
+            dlg = tk.Toplevel(self)
+            dlg.title("Jogos do perfil “%s”" % nome)
+            dlg.transient(self)
+            dlg.resizable(False, False)
+            ttk.Label(dlg, justify="left", wraplength=430,
+                      text="Quando um destes programas estiver aberto, o perfil “%s” é ativado sozinho "
+                           "e o programa volta ao perfil anterior quando o jogo fechar. Use o nome do .exe "
+                           "do jogo (o mesmo que aparece no Gerenciador de Tarefas)." % nome
+                      ).grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 6), sticky="w")
+            lb = tk.Listbox(dlg, height=7, width=38, exportselection=False)
+            lb.grid(row=1, column=0, rowspan=4, padx=(10, 6), pady=4)
+
+            def recarregar():
+                lb.delete(0, "end")
+                for j in self.cfg["perfis"][nome]["jogos"]:
+                    lb.insert("end", j)
+
+            def adicionar(exe):
+                if self.vincular_jogo(exe, parent=dlg):
+                    recarregar()
+
+            def procurar():
+                caminho = filedialog.askopenfilename(parent=dlg, title="Escolha o .exe do jogo",
+                                                     filetypes=[("Programas", "*.exe"), ("Todos", "*.*")])
+                if caminho:
+                    adicionar(caminho)
+
+            def remover():
+                sel = lb.curselection()
+                if sel:
+                    self.desvincular_jogo(lb.get(sel[0]))
+                    recarregar()
+            ttk.Button(dlg, text="Procurar .exe…", width=26, command=procurar).grid(row=1, column=1, padx=(0, 10), pady=2)
+            ttk.Button(dlg, text="Escolher de um programa aberto…", width=26,
+                       command=lambda: self._escolher_processo(dlg, adicionar)).grid(row=2, column=1, padx=(0, 10), pady=2)
+            ttk.Button(dlg, text="Remover selecionado", width=26, command=remover).grid(row=3, column=1, padx=(0, 10), pady=2)
+            manual = tk.StringVar()
+            fr = ttk.Frame(dlg)
+            fr.grid(row=5, column=0, columnspan=2, padx=10, pady=(4, 2), sticky="ew")
+            ttk.Label(fr, text="Digitar o nome:").pack(side="left")
+            ttk.Entry(fr, textvariable=manual, width=26).pack(side="left", padx=6)
+            ttk.Button(fr, text="Adicionar", width=10,
+                       command=lambda: (adicionar(manual.get()), manual.set(""))).pack(side="left")
+            ttk.Button(dlg, text="Fechar", command=dlg.destroy).grid(row=6, column=0, columnspan=2, pady=10)
+            recarregar()
+            self._dlg_jogos = dlg
+            return dlg
 
         def _mudou_auto(self):
             self.cfg["ativar_ao_abrir"] = bool(self.var_auto.get())
