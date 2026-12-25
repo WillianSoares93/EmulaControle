@@ -655,6 +655,29 @@ class Slot:
                     self.joy = None
                     self.emitir("status", None)
 
+    def trocar_config(self, sc):
+        """Passa a usar outra configuração SEM desligar o controle virtual (se o tipo for o mesmo).
+        Para o jogo, é o mesmo controle de sempre: só o mapeamento muda por baixo."""
+        mudou_fisico = sc.get("joystick") != self.sc.get("joystick")
+        self.captura = None
+        self.sc = sc
+        if mudou_fisico:
+            self.joy = None
+            self._ultima_busca = 0.0
+
+    def reemitir(self):
+        """Reenvia o estado atual para um painel novo que acabou de assumir este slot."""
+        if self.joy is not None:
+            try:
+                self.emitir("status", "%s  (%d botões, %d eixos, %d hats)" % (
+                    self.joy.get_name(), self.joy.get_numbuttons(),
+                    self.joy.get_numaxes(), self.joy.get_numhats()))
+            except Exception:
+                pass
+        else:
+            self.emitir("status", None)
+        self.emitir("emulacao", self.virtual is not None)
+
     # --- controle virtual
     def ligar_virtual(self):
         familia = familia_de(self.sc)
@@ -2415,13 +2438,18 @@ def iniciar_gui(minimizado=False):
         def atualizar_titulo(self, painel):
             self.nb.tab(painel, text=self.titulo(painel))
 
-        def _criar_painel(self, sc, ativo):
-            slot = self.motor.adicionar_slot(sc, ativo)
+        def _criar_painel(self, sc, ativo, slot=None):
+            if slot is None:
+                slot = self.motor.adicionar_slot(sc, ativo)
+            else:
+                slot.trocar_config(sc)
             painel = Painel(self, self.nb, sc, slot)
             self.paineis[slot.uid] = painel
             self.nb.add(painel, text=self.titulo(painel))
             if self.dispositivos:
                 painel.atualizar_dispositivos(self.dispositivos)
+            if slot.virtual is not None or slot.joy is not None:
+                slot.reemitir()
             return painel
 
         def adicionar(self):
@@ -2472,26 +2500,40 @@ def iniciar_gui(minimizado=False):
             salvar_config(self.cfg)
 
         def trocar_perfil(self, nome, jogo=None):
-            """Ativa o perfil: recria as abas e os controles virtuais com os mapeamentos dele."""
+            """Ativa o perfil. Os controles virtuais do MESMO tipo são mantidos (o jogo aberto não
+            percebe a troca); só os de tipo diferente são recriados."""
             if nome not in self.cfg["perfis"]:
                 return
             self.jogo_detectado = jogo
             if nome == self.perfil_atual:
                 self._atualizar_perfis_ui()
                 return
-            antes = [pn.slot.ativo for pn in self.paineis.values()]
-            for pn in list(self.paineis.values()):
+            antigos = list(self.paineis.values())
+            novos = self.cfg["perfis"][nome]["controles"]
+            reaproveitar = {}                      # índice -> slot que continua vivo
+            for i, sc in enumerate(novos):
+                if i < len(antigos) and familia_de(antigos[i].sc) == familia_de(sc):
+                    reaproveitar[i] = antigos[i].slot
+            trocou_tipo = any(i not in reaproveitar and i < len(antigos) and antigos[i].slot.virtual is not None
+                              for i in range(len(novos)))
+            for i, pn in enumerate(antigos):
                 pn.cancelar_timer()
-                self.motor.remover_slot(pn.uid)
+                if reaproveitar.get(i) is not pn.slot:
+                    self.motor.remover_slot(pn.uid)
                 self.nb.forget(pn)
                 pn.destroy()
             self.paineis.clear()
             self.perfil_atual = nome
-            self.cfg["controles"] = self.cfg["perfis"][nome]["controles"]
-            for i, sc in enumerate(self.cfg["controles"]):
-                self._criar_painel(sc, antes[i] if i < len(antes) else self.var_auto.get())
+            self.cfg["controles"] = novos
+            for i, sc in enumerate(novos):
+                ativo = antigos[i].slot.ativo if i < len(antigos) else self.var_auto.get()
+                self._criar_painel(sc, ativo, slot=reaproveitar.get(i))
             if self.paineis:
-                self.nb.select(next(iter(self.paineis.values())))
+                primeiro = next(iter(self.paineis.values()))
+                self.nb.select(primeiro)
+                if trocou_tipo and jogo:
+                    primeiro.var_msg.set("O tipo de controle virtual mudou com o jogo já aberto. Se ele não "
+                                         "reconhecer o controle, feche e abra o jogo de novo.")
             self._atualizar_perfis_ui()
 
         def _ir_para_manual(self, nome):
