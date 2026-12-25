@@ -1383,9 +1383,12 @@ def iniciar_gui(minimizado=False):
             self.btn_emu.grid(row=4, column=0, columnspan=2, sticky="w", pady=3)
             self.var_msg = tk.StringVar(
                 value=MSG_PADRAO)
-            tk.Label(topo, textvariable=self.var_msg, wraplength=700, justify="left", anchor="nw",
-                     height=2, width=80, fg="#0b5394", font=("Segoe UI", 10)
-                     ).grid(row=5, column=0, columnspan=2, sticky="w")
+            topo.columnconfigure(1, weight=1)
+            self.lbl_msg = tk.Label(topo, textvariable=self.var_msg, wraplength=700, justify="left",
+                                    anchor="nw", height=2, width=1, fg="#0b5394", font=("Segoe UI", 10))
+            self.lbl_msg.grid(row=5, column=0, columnspan=2, sticky="ew")
+            self.lbl_msg.bind("<Configure>", lambda e: self.lbl_msg.config(wraplength=max(200, e.width - 8))
+                              if int(self.lbl_msg.cget("wraplength")) != max(200, e.width - 8) else None)
 
             self.cv = tk.Canvas(self, width=720, height=470, bg=BG, highlightthickness=0)
             self.cv.grid(row=1, column=0, sticky="n", **pad)
@@ -2359,6 +2362,7 @@ def iniciar_gui(minimizado=False):
             self.dispositivos = []
             self.perfil_atual = self.cfg["perfil"]
             self.jogo_detectado, self._ignorar_auto = None, None
+            self._sem_caminho = set()
             if self.cfg.get("perfil_automatico", True):     # jogo já aberto ao iniciar
                 alvo = escolher_perfil_automatico(self.cfg, listar_processos())
                 if alvo:
@@ -2516,6 +2520,15 @@ def iniciar_gui(minimizado=False):
                             self.trocar_perfil(alvo[0], alvo[1])
                     elif self.jogo_detectado:                 # o jogo fechou: volta ao perfil escolhido
                         self.trocar_perfil(self.cfg["perfil"])
+                jogo = self.jogo_detectado
+                pf = self.cfg["perfis"].get(self.perfil_atual)
+                if jogo and pf is not None and not pf["abrir"].get(jogo) and jogo not in self._sem_caminho:
+                    achado = caminho_do_programa(jogo)       # só lê quando o jogo está aberto
+                    if achado:
+                        pf["abrir"][jogo] = achado
+                        salvar_config(self.cfg)
+                    else:
+                        self._sem_caminho.add(jogo)
             except Exception:
                 pass
             self.after(2000, self._verificar_jogos)
@@ -2629,6 +2642,26 @@ def iniciar_gui(minimizado=False):
                 self.var_perfil_msg.set(self._texto_status_perfil())
 
         # ---- abrir o jogo
+        def _pedir_caminho(self, exe, pai=None):
+            """Pergunta onde está o jogo (seletor de arquivos) e guarda. Devolve o caminho ou None."""
+            caminho = filedialog.askopenfilename(
+                parent=pai or self, title="Onde está o jogo “%s”?" % exe, initialfile=exe,
+                filetypes=[("Programas", "*.exe"), ("Todos", "*.*")])
+            if caminho:
+                self.definir_caminho(exe, caminho)
+            return caminho or None
+
+        def abrir_ou_pedir(self, exe, pai=None):
+            """Abre o jogo; se ainda não sabe onde ele está, pergunta e abre em seguida."""
+            destino = self.cfg["perfis"][self.perfil_atual]["abrir"].get(exe)
+            if not destino:
+                destino = caminho_do_programa(exe) or self._pedir_caminho(exe, pai)
+                if not destino:
+                    return False
+                self.definir_caminho(exe, destino)
+            self._abrir(exe, destino)
+            return True
+
         def _abrir(self, exe, destino):
             ok, erro = abrir_jogo(destino)
             if ok:
@@ -2640,10 +2673,12 @@ def iniciar_gui(minimizado=False):
         def abrir_jogo_do_perfil(self):
             pf = self.cfg["perfis"][self.perfil_atual]
             opcoes = [(exe, pf["abrir"][exe]) for exe in pf["jogos"] if pf["abrir"].get(exe)]
-            if not opcoes:
+            if not opcoes and len(pf["jogos"]) == 1:        # um jogo só, sem caminho: pergunta e abre
+                self.abrir_ou_pedir(pf["jogos"][0])
+            elif not opcoes:
                 messagebox.showinfo(
-                    "Abrir jogo", "Este perfil ainda não sabe como abrir o jogo.\n\nNa próxima janela, "
-                    "vincule o jogo com “Procurar .exe…” (ou use “Definir como abrir…” para um link da Steam/Epic).",
+                    "Abrir jogo", "Este perfil ainda não tem um jogo para abrir.\n\nNa próxima janela, "
+                    "vincule o jogo com “Procurar .exe…” (ou use “Definir link ou caminho…” para um link da Steam/Epic).",
                     parent=self)
                 self.gerenciar_jogos()
             elif len(opcoes) == 1:
@@ -2701,7 +2736,7 @@ def iniciar_gui(minimizado=False):
                            "e o programa volta ao perfil anterior quando o jogo fechar. Os marcados com ▶ "
                            "também podem ser abertos pelo botão “▶ Jogar”." % nome
                       ).grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 6), sticky="w")
-            lb = tk.Listbox(dlg, height=7, width=36, exportselection=False)
+            lb = tk.Listbox(dlg, height=8, width=36, exportselection=False)
             lb.grid(row=1, column=0, rowspan=6, padx=(10, 6), pady=4)
             destino = tk.StringVar()
             tk.Label(dlg, textvariable=destino, fg="#5f6368", wraplength=470, justify="left", height=2,
@@ -2726,7 +2761,7 @@ def iniciar_gui(minimizado=False):
                     destino.set("")
                 else:
                     d = self.cfg["perfis"][nome]["abrir"].get(j)
-                    destino.set("Abre: %s" % d if d else "Sem caminho para abrir. Use “Definir como abrir…”.")
+                    destino.set("Abre: %s" % d if d else "Sem caminho para abrir. Use “Escolher o .exe para abrir…”.")
             lb.bind("<<ListboxSelect>>", mostrar)
 
             def adicionar(exe, caminho=None):
@@ -2742,13 +2777,18 @@ def iniciar_gui(minimizado=False):
             def de_processo(exe):
                 adicionar(exe, caminho_do_programa(exe))
 
+            def escolher_exe():
+                j = selecionado()
+                if j and self._pedir_caminho(j, dlg):
+                    recarregar()
+
             def definir():
                 j = selecionado()
                 if not j:
                     return
                 atual = self.cfg["perfis"][nome]["abrir"].get(j, "")
                 novo = simpledialog.askstring(
-                    "Definir como abrir", "Caminho do .exe ou link para abrir “%s”\n"
+                    "Definir link ou caminho", "Caminho do .exe ou link para abrir “%s”\n"
                     "(ex.: C:\\Jogos\\jogo.exe  ou  steam://rungameid/1245620).\nDeixe vazio para remover." % j,
                     initialvalue=atual, parent=dlg)
                 if novo is not None:
@@ -2758,7 +2798,8 @@ def iniciar_gui(minimizado=False):
             def abrir_sel():
                 j = selecionado()
                 if j:
-                    self._abrir(j, self.cfg["perfis"][nome]["abrir"].get(j))
+                    self.abrir_ou_pedir(j, dlg)
+                    recarregar()
 
             def remover():
                 j = selecionado()
@@ -2769,7 +2810,8 @@ def iniciar_gui(minimizado=False):
             for i, (txt, cmd) in enumerate((("Procurar .exe…", procurar),
                                             ("Escolher de um programa aberto…",
                                              lambda: self._escolher_processo(dlg, de_processo)),
-                                            ("Definir como abrir…", definir),
+                                            ("Escolher o .exe para abrir…", escolher_exe),
+                                            ("Definir link ou caminho…", definir),
                                             ("▶ Abrir o selecionado", abrir_sel),
                                             ("Remover selecionado", remover)), start=1):
                 ttk.Button(dlg, text=txt, width=larg, command=cmd).grid(row=i, column=1, padx=(0, 10), pady=2)
