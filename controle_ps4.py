@@ -138,8 +138,9 @@ SLOT_PADRAO = {
     # Combinações: um botão do controle virtual acionado por 2+ botões físicos apertados juntos.
     #   {"START": [3, 5]}  -> apertar o botão 3 e o 5 ao mesmo tempo aciona o Start
     "combos": {},
-    # id da imagem importada que substitui a foto padrão do tipo (null = a que vem com o programa)
-    "imagem": None,
+    # imagens importadas/ajustadas, por modelo emulado: {"ds4": "custom_x", "x360": "custom_y"}
+    # (o modelo que não está na lista usa a foto que vem com o programa)
+    "imagens": {},
 }
 CONFIG_PADRAO = {
     "versao": 2,
@@ -205,6 +206,11 @@ def normalizar_slot(sc):
     sc["tipo"] = {"xone": "xseries", "xbox": "x360"}.get(sc.get("tipo"), sc.get("tipo"))
     if sc.get("tipo") not in TIPOS:
         sc["tipo"] = "ds4"
+    antiga = sc.pop("imagem", None)             # versão anterior: uma imagem só para o controle todo
+    if not isinstance(sc.get("imagens"), dict):
+        sc["imagens"] = {}
+    if antiga:
+        sc["imagens"].setdefault(sc["tipo"], antiga)
 
 
 def _kernel32():
@@ -2352,8 +2358,19 @@ def iniciar_gui(minimizado=False):
             self.cv.tag_raise("badge")
             self.cv.tag_raise("seta")
 
+        def _img_id(self):
+            """Imagem importada do modelo que este controle está emulando agora (ou None)."""
+            return self.sc.get("imagens", {}).get(self.sc["tipo"])
+
+        def _set_img(self, lid):
+            self.sc.setdefault("imagens", {})
+            if lid:
+                self.sc["imagens"][self.sc["tipo"]] = lid
+            else:
+                self.sc["imagens"].pop(self.sc["tipo"], None)
+
         def _spec_atual(self):
-            lid = self.sc.get("imagem")
+            lid = self._img_id()
             if lid:
                 lay = carregar_layout(lid)
                 if lay and os.path.exists(os.path.join(PASTA, "assets", lid + ".png")):
@@ -2372,22 +2389,23 @@ def iniciar_gui(minimizado=False):
             if lays:
                 sub = tk.Menu(m, tearoff=0)
                 for lid, nome in lays:
-                    sub.add_command(label=("✓ " if lid == self.sc.get("imagem") else "    ") + nome,
+                    sub.add_command(label=("✓ " if lid == self._img_id() else "    ") + nome,
                                     command=lambda lid=lid: self.usar_imagem(lid))
                 m.add_cascade(label="Usar uma imagem importada", menu=sub)
             m.add_separator()
             m.add_command(label="Voltar à imagem original", command=lambda: self.usar_imagem(None),
-                          state="normal" if self.sc.get("imagem") else "disabled")
+                          state="normal" if self._img_id() else "disabled")
             m.add_command(label="Excluir esta imagem importada", command=self.excluir_imagem,
-                          state="normal" if self.sc.get("imagem") else "disabled")
+                          state="normal" if self._img_id() else "disabled")
             self._menu_img = m
             m.tk_popup(self.btn_img.winfo_rootx(), self.btn_img.winfo_rooty() + self.btn_img.winfo_height())
 
         def usar_imagem(self, lid):
-            self.sc["imagem"] = lid
+            self._set_img(lid)
             salvar_config(self.app.cfg)
             self.redesenhar()
-            self.var_msg.set("Imagem do controle trocada." if lid else "Voltou à imagem original.")
+            self.var_msg.set(("Imagem trocada para %s." if lid else "Voltou à imagem original de %s.")
+                             % TIPOS[self.sc["tipo"]]["curto"])
 
         def importar_imagem(self):
             caminho = filedialog.askopenfilename(
@@ -2417,7 +2435,7 @@ def iniciar_gui(minimizado=False):
 
             def salvar(l):
                 salvar_layout(lid, l)
-                self.sc["imagem"] = lid
+                self._set_img(lid)
                 salvar_config(self.app.cfg)
                 self.redesenhar()
                 self.var_msg.set("Imagem aplicada. Para ajustar de novo: Imagem… > Ajustar as áreas clicáveis.")
@@ -2430,7 +2448,7 @@ def iniciar_gui(minimizado=False):
                                         ao_cancelar=cancelar, titulo="Importar imagem — confira as áreas clicáveis")
 
         def ajustar_imagem(self):
-            lid = self.sc.get("imagem")
+            lid = self._img_id()
             lay = carregar_layout(lid) if lid else None
             png = os.path.join(PASTA, "assets", lid + ".png") if lid else None
             if lay and os.path.exists(png):
@@ -2455,7 +2473,7 @@ def iniciar_gui(minimizado=False):
 
             def salvar_copia(l):
                 salvar_layout(novo, l)
-                self.sc["imagem"] = novo
+                self._set_img(novo)
                 salvar_config(self.app.cfg)
                 self.redesenhar()
                 self.var_msg.set("Cópia ajustada criada e em uso. A imagem original continua disponível.")
@@ -2467,7 +2485,7 @@ def iniciar_gui(minimizado=False):
                                         ao_cancelar=cancelar, titulo="Ajustar as áreas clicáveis (cria uma cópia)")
 
         def excluir_imagem(self):
-            lid = self.sc.get("imagem")
+            lid = self._img_id()
             if not lid or not messagebox.askyesno("Excluir imagem", "Excluir esta imagem importada?", parent=self):
                 return
             for arq in (os.path.join(PASTA_LAYOUTS, lid + ".json"), os.path.join(PASTA, "assets", lid + ".png")):
