@@ -14,8 +14,10 @@ Uso:
   python controle_ps4.py --descobrir   # mostra índices de botões/eixos no terminal
 """
 import json
+import math
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -136,6 +138,8 @@ SLOT_PADRAO = {
     # Combinações: um botão do controle virtual acionado por 2+ botões físicos apertados juntos.
     #   {"START": [3, 5]}  -> apertar o botão 3 e o 5 ao mesmo tempo aciona o Start
     "combos": {},
+    # id da imagem importada que substitui a foto padrão do tipo (null = a que vem com o programa)
+    "imagem": None,
 }
 CONFIG_PADRAO = {
     "versao": 2,
@@ -1333,6 +1337,427 @@ def fonte_longa(f):
     return "eixo %d (%s)" % (f["indice"], "sentido +" if f.get("sinal", 1) > 0 else "sentido −")
 
 
+# ================================================================ imagem personalizada do controle
+# O programa reconhece a foto do controle (fundo, vistas, analógicos, botões coloridos) e monta
+# sozinho as áreas clicáveis; tudo pode ser ajustado depois no editor. Usa só o pygame.
+PASTA_LAYOUTS = os.path.join(PASTA, "layouts")
+AREA_IMG = (600, 520)                      # tamanho máximo da foto dentro do desenho
+ESTILOS_LAYOUT = {"ps_classico": "PlayStation clássico (PS2 / PS3)",
+                  "ps_moderno": "PlayStation moderno (PS4 / PS5)",
+                  "xbox_360": "Xbox 360",
+                  "xbox_moderno": "Xbox One / Series"}
+ESTILO_DO_TIPO = {"ps2": "ps_classico", "ps3": "ps_classico", "ds4": "ps_moderno", "ps5": "ps_moderno",
+                  "x360": "xbox_360", "xseries": "xbox_moderno"}
+NOMES_FACES = ("TRIANGLE", "CIRCLE", "CROSS", "SQUARE")      # cima, direita, baixo, esquerda
+# Modelos médios de cada estilo, medidos nas fotos de referência. Posições relativas ao corpo do
+# controle na vista da frente (largura fw e altura fh); polígonos relativos à vista traseira.
+MODELOS_LAYOUT = {'ps_classico': {'L': (0.3483, 0.6608),
+                 'R': (0.6525, 0.6608),
+                 'arm': 0.0806,
+                 'dpad': (0.1902, 0.3982),
+                 'estilo_faces': 'sony',
+                 'faces': (0.7998, 0.3959),
+                 'fdx': 0.0861,
+                 'fdy': 0.0789,
+                 'fr': 0.0383,
+                 'peq': {'OPTIONS': ('ret', (0.5884, 0.3964), (0.0625, 0.0397)),
+                         'PS': ('circ', (0.501, 0.4835), 0.0295),
+                         'SHARE': ('ret', (0.4037, 0.3979), (0.0499, 0.0325))},
+                 'poli': {'L1': [(0.7881, 0.5353), (0.8043, 0.5295), (0.9167, 0.5295), (0.9275, 0.5571),
+                                 (0.9275, 0.6576), (0.9167, 0.6799), (0.7935, 0.6799), (0.7826, 0.6522)],
+                          'L2': [(0.7839, 0.7634), (0.8002, 0.7522), (0.9195, 0.7522), (0.9304, 0.7857),
+                                 (0.9304, 0.9531), (0.9167, 0.9866), (0.7922, 0.9866), (0.7759, 0.9531)],
+                          'R1': [(0.0826, 0.5295), (0.0989, 0.5241), (0.2126, 0.5241), (0.2234, 0.5518),
+                                 (0.2234, 0.6464), (0.2126, 0.6714), (0.0881, 0.6714), (0.0772, 0.6464)],
+                          'R2': [(0.0907, 0.758), (0.1069, 0.7469), (0.218, 0.7469), (0.2289, 0.7804),
+                                 (0.2289, 0.9473), (0.2154, 0.9781), (0.0989, 0.9781), (0.0839, 0.9473)]},
+                 'rb': 0.1015},
+ 'ps_moderno': {'L': (0.3403, 0.5028),
+                'R': (0.6597, 0.5028),
+                'arm': 0.0842,
+                'dpad': (0.1858, 0.2943),
+                'estilo_faces': 'sony',
+                'faces': (0.8108, 0.2931),
+                'fdx': 0.0741,
+                'fdy': 0.0735,
+                'fr': 0.0348,
+                'peq': {'OPTIONS': ('ret', (0.7182, 0.1229), (0.0271, 0.0516)),
+                        'PS': ('circ', (0.4922, 0.5014), 0.0251),
+                        'SHARE': ('ret', (0.2792, 0.1229), (0.0271, 0.0516))},
+                'poli': {'L1': [(0.9097, 0.5353), (0.8996, 0.4847), (0.8774, 0.4595), (0.7885, 0.4595),
+                                (0.7737, 0.4847), (0.7661, 0.5353), (0.7676, 0.6211), (0.9097, 0.6211)],
+                         'L2': [(0.9097, 0.6337), (0.7676, 0.6337), (0.7649, 0.7253), (0.7749, 0.8363),
+                                (0.7897, 0.9411), (0.8033, 0.9884), (0.8429, 0.9884), (0.8552, 0.9411),
+                                (0.8848, 0.8363), (0.9047, 0.7253)],
+                         'R1': [(0.0914, 0.5353), (0.1014, 0.4847), (0.1236, 0.4595), (0.2125, 0.4595),
+                                (0.2273, 0.4847), (0.2349, 0.5353), (0.2337, 0.6211), (0.0914, 0.6211)],
+                         'R2': [(0.0914, 0.6337), (0.2337, 0.6337), (0.2361, 0.7253), (0.2261, 0.8363),
+                                (0.2113, 0.9411), (0.1977, 0.9884), (0.1581, 0.9884), (0.1458, 0.9411),
+                                (0.1162, 0.8363), (0.0963, 0.7253)],
+                         'TOUCHPAD': [(0.3398, 1.1816), (0.6637, 1.1816), (0.6674, 1.2037), (0.6674, 1.6216),
+                                      (0.6612, 1.6474), (0.3423, 1.6474), (0.3361, 1.6216),
+                                      (0.3361, 1.2037)]},
+                'rb': 0.0809},
+ 'xbox_360': {'L': (0.2075, 0.2512),
+              'R': (0.6369, 0.4976),
+              'arm': 0.0779,
+              'dpad': (0.3473, 0.5038),
+              'estilo_faces': 'xbox',
+              'faces': (0.7837, 0.2592),
+              'fdx': 0.0779,
+              'fdy': 0.0765,
+              'fr': 0.0345,
+              'peq': {'OPTIONS': ('ret', (0.6037, 0.2654), (0.0447, 0.0375)),
+                      'PS': ('circ', (0.4999, 0.2675), 0.0547),
+                      'SHARE': ('ret', (0.3933, 0.2654), (0.0447, 0.0375))},
+              'poli': {'L1': [(0.9233, 0.478), (0.9129, 0.4555), (0.7413, 0.4555), (0.7322, 0.478),
+                              (0.7322, 0.5971), (0.7413, 0.6172), (0.9129, 0.6172), (0.9233, 0.5971)],
+                       'L2': [(0.8456, 0.6541), (0.7638, 0.6541), (0.7638, 0.8187), (0.7664, 0.9608),
+                              (0.7782, 0.9976), (0.8271, 0.9976), (0.8389, 0.9608), (0.8442, 0.8187)],
+                       'R1': [(0.0764, 0.478), (0.0871, 0.4555), (0.2584, 0.4555), (0.2678, 0.478),
+                              (0.2678, 0.5971), (0.2584, 0.6172), (0.0871, 0.6172), (0.0764, 0.5971)],
+                       'R2': [(0.1544, 0.6541), (0.2362, 0.6541), (0.2362, 0.8187), (0.2336, 0.9608),
+                              (0.2216, 0.9976), (0.1729, 0.9976), (0.1609, 0.9608), (0.1556, 0.8187)]},
+              'rb': 0.0981},
+ 'xbox_moderno': {'L': (0.2361, 0.2826),
+                  'R': (0.6336, 0.5046),
+                  'arm': 0.0667,
+                  'dpad': (0.3683, 0.5161),
+                  'estilo_faces': 'xbox',
+                  'faces': (0.7603, 0.2826),
+                  'fdx': 0.068,
+                  'fdy': 0.0667,
+                  'fr': 0.0361,
+                  'peq': {'OPTIONS': ('circ', (0.5735, 0.2827), 0.0227),
+                          'PS': ('circ', (0.5015, 0.1342), 0.0413),
+                          'SHARE': ('circ', (0.4281, 0.2827), 0.0227)},
+                  'poli': {'L1': [(0.9063, 0.5254), (0.893, 0.436), (0.857, 0.3939), (0.7305, 0.3761),
+                                  (0.6801, 0.3939), (0.6733, 0.4508), (0.6733, 0.6091), (0.8984, 0.6091)],
+                           'L2': [(0.9063, 0.6269), (0.7439, 0.6269), (0.7439, 0.7645), (0.7507, 0.8838),
+                                  (0.7627, 0.9584), (0.7812, 0.9822), (0.8505, 0.9822), (0.8769, 0.9437),
+                                  (0.893, 0.8244), (0.9036, 0.7046)],
+                           'R1': [(0.0959, 0.5254), (0.109, 0.436), (0.145, 0.3939), (0.2715, 0.3761),
+                                  (0.3222, 0.3939), (0.3287, 0.4508), (0.3287, 0.6091), (0.1038, 0.6091)],
+                           'R2': [(0.0959, 0.6269), (0.2581, 0.6269), (0.2581, 0.7645), (0.2516, 0.8838),
+                                  (0.2396, 0.9584), (0.2208, 0.9822), (0.1518, 0.9822), (0.1251, 0.9437),
+                                  (0.109, 0.8244), (0.0984, 0.7046)]},
+                  'rb': 0.0721}}
+
+
+class _Luz:
+    """Luminância e cor da imagem em listas, para análise rápida sem numpy."""
+    def __init__(self, surf):
+        self.W, self.H = surf.get_size()
+        conv = getattr(pygame.image, "tobytes", None) or pygame.image.tostring
+        self.raw = conv(surf, "RGBA")
+        r, g, b = self.raw[0::4], self.raw[1::4], self.raw[2::4]
+        self.lum = [0.299 * x + 0.587 * y + 0.114 * z for x, y, z in zip(r, g, b)]
+
+    def L(self, x, y):
+        x, y = int(round(x)), int(round(y))
+        return self.lum[y * self.W + x] if 0 <= x < self.W and 0 <= y < self.H else 0.0
+
+    def rgba(self, x, y):
+        i = (y * self.W + x) * 4
+        return self.raw[i], self.raw[i + 1], self.raw[i + 2], self.raw[i + 3]
+
+
+def mascara_primeiro_plano(surf, tol=30):
+    """Máscara do controle: usa a transparência da imagem ou remove um fundo liso."""
+    W, H = surf.get_size()
+    opaco = pygame.mask.from_surface(surf, 40)
+    if opaco.count() < 0.985 * W * H:                       # já vem com fundo transparente
+        return opaco
+    bordas = [surf.get_at((x, 0))[:3] for x in range(0, W, 2)] + [surf.get_at((x, H - 1))[:3] for x in range(0, W, 2)] \
+        + [surf.get_at((0, y))[:3] for y in range(0, H, 2)] + [surf.get_at((W - 1, y))[:3] for y in range(0, H, 2)]
+    bg = tuple(sorted(c[i] for c in bordas)[len(bordas) // 2] for i in range(3))
+    igual = pygame.mask.from_threshold(surf, bg, (tol, tol, tol, 255))
+    borda = pygame.Mask((W, H))
+    for x in range(W):
+        borda.set_at((x, 0), 1)
+        borda.set_at((x, H - 1), 1)
+    for y in range(H):
+        borda.set_at((0, y), 1)
+        borda.set_at((W - 1, y), 1)
+    fundo = pygame.Mask((W, H))
+    for comp in igual.connected_components():
+        if comp.overlap(borda, (0, 0)):
+            fundo.draw(comp, (0, 0))
+    fundo.invert()                                            # o que não é fundo
+    limpo = pygame.Mask((W, H))
+    for comp in fundo.connected_components(max(30, int(0.003 * W * H))):
+        limpo.draw(comp, (0, 0))
+    return limpo
+
+
+def separar_vistas(mask):
+    """Devolve (frente, costas) como retângulos (x, y, w, h); costas é None se houver uma vista só.
+    A vista da frente é a mais alta; vistas são agrupadas por sobreposição vertical."""
+    W, H = mask.get_size()
+    total = max(1, mask.count())
+    caixas = []
+    for comp in mask.connected_components(max(30, int(0.004 * W * H))):
+        rs = comp.get_bounding_rects()
+        r = rs[0].unionall(rs[1:]) if len(rs) > 1 else rs[0]
+        caixas.append([r.left, r.top, r.right, r.bottom, comp.count()])
+    caixas.sort(key=lambda c: c[1])
+    grupos = []
+    for c in caixas:
+        if grupos and c[1] < grupos[-1][3]:                   # sobrepõe na vertical: mesma vista
+            g = grupos[-1]
+            g[0], g[1], g[2], g[3], g[4] = min(g[0], c[0]), min(g[1], c[1]), max(g[2], c[2]), max(g[3], c[3]), g[4] + c[4]
+        else:
+            grupos.append(list(c))
+    grupos = [g for g in grupos if g[4] >= 0.08 * total]
+    if not grupos:
+        return None
+    grupos.sort(key=lambda g: -g[4])
+    grupos = grupos[:2]
+    vistas = [(g[0], g[1], g[2] - g[0], g[3] - g[1]) for g in grupos]
+    vistas.sort(key=lambda v: -v[3])                          # a mais alta é a frente
+    return vistas[0], (vistas[1] if len(vistas) > 1 else None)
+
+
+def _faces_por_cor(im, c0, dx, dy, fw):
+    """Acha os símbolos/letras coloridos dos 4 botões de ação perto da posição prevista."""
+    jan = int(fw * 0.19)
+    m = pygame.Mask((im.W, im.H))
+    for y in range(max(0, int(c0[1] - jan)), min(im.H, int(c0[1] + jan))):
+        for x in range(max(0, int(c0[0] - jan)), min(im.W, int(c0[0] + jan))):
+            r, g, b, a = im.rgba(x, y)
+            if a < 200:
+                continue
+            mx, mn = max(r, g, b), min(r, g, b)
+            if mx > 64 and mn <= mx * 0.78:                   # saturação > ~0,22 e valor > ~0,25
+                m.set_at((x, y), 1)
+    manchas = [(c.centroid(), c.count()) for c in m.connected_components(12)]
+    esperado = {"TRIANGLE": (c0[0], c0[1] - dy), "CIRCLE": (c0[0] + dx, c0[1]),
+                "CROSS": (c0[0], c0[1] + dy), "SQUARE": (c0[0] - dx, c0[1])}
+    achados = {}
+    for nome, (ex, ey) in esperado.items():
+        cand = sorted((math.hypot(x - ex, y - ey), x, y) for (x, y), n in manchas)
+        if cand and cand[0][0] <= fw * 0.06:
+            achados[nome] = (cand[0][1], cand[0][2])
+    return achados
+
+
+def _ajustar_faces(achados, c0, dx0, dy0):
+    """Com 3 ou 4 botões achados, calcula centro e espaçamento reais (a cruz é simétrica)."""
+    t, b, l, r = (achados.get(n) for n in ("TRIANGLE", "CROSS", "SQUARE", "CIRCLE"))
+    dx = (r[0] - l[0]) / 2.0 if (l and r) else dx0
+    dy = (b[1] - t[1]) / 2.0 if (t and b) else dy0
+    xs = [p[0] for p in (t, b) if p] + ([l[0] + dx] if l else []) + ([r[0] - dx] if r else [])
+    ys = [p[1] for p in (l, r) if p] + ([t[1] + dy] if t else []) + ([b[1] - dy] if b else [])
+    return (sum(xs) / len(xs), sum(ys) / len(ys)), dx, dy
+
+
+def _melhor_circulo(im, cx0, cy0, rmin, rmax, busca_x, busca_y, passo=3, n=28):
+    """Procura o círculo de maior contraste na borda (analógico) perto da posição prevista."""
+    angs = [(math.cos(2 * math.pi * i / n), math.sin(2 * math.pi * i / n)) for i in range(n)]
+    melhor = (-1.0, cx0, cy0, rmin)
+    for dy in range(-busca_y, busca_y + 1, passo):
+        for dx in range(-busca_x, busca_x + 1, passo):
+            cx, cy = cx0 + dx, cy0 + dy
+            peso = 1.0 - 0.25 * math.hypot(dx / float(max(1, busca_x)), dy / float(max(1, busca_y))) / 1.42
+            for r in range(int(rmin), int(rmax) + 1, 2):
+                tot = 0.0
+                for ca, sa in angs:
+                    tot += abs(im.L(cx + ca * (r + 2), cy + sa * (r + 2)) - im.L(cx + ca * (r - 2), cy + sa * (r - 2)))
+                sc = tot / n * peso
+                if sc > melhor[0]:
+                    melhor = (sc, cx, cy, r)
+    return melhor
+
+
+def detectar_layout(surf, estilo, modelos=None):
+    """Reconhece a foto do controle e devolve o layout (posições em pixels da própria foto)."""
+    m = (modelos or MODELOS_LAYOUT)[estilo]
+    W, H = surf.get_size()
+    vistas = separar_vistas(mascara_primeiro_plano(surf))
+    if vistas is None:
+        raise ValueError("Não encontrei o controle na imagem.")
+    (fx, fy, fw, fh), costas = vistas
+    im = _Luz(surf)
+    P = lambda p: [fx + p[0] * fw, fy + p[1] * fh]
+    aviso = []
+    # ---- botões de ação: cor dos símbolos; senão, o modelo do estilo
+    c0, dx, dy, r = P(m["faces"]), m["fdx"] * fw, m["fdy"] * fw, m["fr"] * fw
+    achados = _faces_por_cor(im, c0, dx, dy, fw)
+    por_cor = len(achados) >= 3
+    if por_cor:
+        c0, dx, dy = _ajustar_faces(achados, c0, dx, dy)
+    faces = {"TRIANGLE": [c0[0], c0[1] - dy], "CIRCLE": [c0[0] + dx, c0[1]],
+             "CROSS": [c0[0], c0[1] + dy], "SQUARE": [c0[0] - dx, c0[1]]}
+    for nome, p in achados.items():
+        if por_cor:
+            faces[nome] = [p[0], p[1]]
+    # ---- analógicos: círculo de maior contraste perto do modelo
+    rb = m["rb"] * fw
+    sticks = {}
+    for lado in ("L", "R"):
+        px, py = P(m[lado])
+        sc, cx, cy, rr = _melhor_circulo(im, int(px), int(py), rb * 0.5, rb * 0.95,
+                                         int(fw * 0.045), int(fh * 0.06))
+        sticks[lado] = [cx, cy] if sc > 6.0 else [px, py]
+    # ---- ombros: vista traseira, se houver; senão, cantos de cima da frente
+    poligonos = []
+    if costas:
+        bx, by, bw, bh = costas
+        for nome, pts in m["poli"].items():
+            poligonos.append({"nome": nome, "pts": [[bx + x * bw, by + y * bh] for x, y in pts]})
+    else:
+        aviso.append("A imagem tem uma vista só: os ombros (L1/L2/R1/R2) foram colocados no topo; ajuste-os no editor.")
+        for nome, (x0, x1, y0, y1) in {"L2": (0.05, 0.27, 0.0, 0.09), "L1": (0.05, 0.27, 0.10, 0.19),
+                                       "R2": (0.73, 0.95, 0.0, 0.09), "R1": (0.73, 0.95, 0.10, 0.19)}.items():
+            poligonos.append({"nome": nome, "pts": [[fx + x0 * fw, fy + y0 * fh], [fx + x1 * fw, fy + y0 * fh],
+                                                    [fx + x1 * fw, fy + y1 * fh], [fx + x0 * fw, fy + y1 * fh]]})
+    pequenos = []
+    for nome, (forma, pos, tam) in m["peq"].items():
+        x, y = P(pos)
+        if forma == "ret":
+            pequenos.append({"nome": nome, "forma": "ret", "x": x, "y": y, "w": tam[0] * fw, "h": tam[1] * fw})
+        else:
+            pequenos.append({"nome": nome, "forma": "circ", "x": x, "y": y, "r": tam * fw})
+    dp = P(m["dpad"])
+    return {"versao": 1, "estilo": estilo, "w": W, "h": H, "claro": False,
+            "faces": {"estilo": m["estilo_faces"], "r": r, "pos": faces},
+            "dpad": {"x": dp[0], "y": dp[1], "arm": m["arm"] * fw},
+            "sticks": {"L": sticks["L"], "R": sticks["R"], "base": rb, "cap": rb * 0.72},
+            "pequenos": pequenos, "poligonos": poligonos,
+            "diagnostico": {"vistas": 2 if costas else 1, "faces_por_cor": por_cor, "avisos": aviso}}
+
+
+def preparar_imagem(origem, destino_png, remover_fundo=True):
+    """Lê qualquer imagem, tira o fundo liso, recorta e reduz para caber no desenho.
+    Salva um PNG e devolve a superfície pronta (com transparência)."""
+    surf = pygame.image.load(origem).convert_alpha()
+    W, H = surf.get_size()
+    esc = min(AREA_IMG[0] / float(W), AREA_IMG[1] / float(H))
+    surf = pygame.transform.smoothscale(surf, (max(50, int(W * esc)), max(50, int(H * esc))))
+    mask = mascara_primeiro_plano(surf)
+    if remover_fundo:
+        corte = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+        corte.fill((0, 0, 0, 0))
+        corte.blit(surf, (0, 0))
+        solido = mask.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+        corte.blit(solido, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        surf = corte
+        mask = pygame.mask.from_surface(surf, 40)
+    rs = mask.get_bounding_rects()
+    caixa = rs[0].unionall(rs[1:]) if len(rs) > 1 else rs[0]
+    caixa = caixa.inflate(8, 8).clip(surf.get_rect())
+    surf = surf.subsurface(caixa).copy()
+    os.makedirs(os.path.dirname(destino_png), exist_ok=True)
+    pygame.image.save(surf, destino_png)
+    return surf
+
+
+def luminosidade_media(surf):
+    """Média de luminância do controle (para escolher fundo claro ou escuro no desenho)."""
+    im = _Luz(surf)
+    tot = n = 0
+    for i in range(0, im.W * im.H, 7):
+        if im.raw[i * 4 + 3] > 200:
+            tot += im.lum[i]
+            n += 1
+    return tot / n if n else 0.0
+
+
+# ---------------------------------------------------------------- layouts salvos e conversões
+def _slug(texto):
+    s = "".join(ch.lower() if ch.isalnum() else "_" for ch in texto).strip("_")
+    return "_".join(p for p in s.split("_") if p)[:40] or "imagem"
+
+
+def novo_id_layout(nome):
+    base = "custom_" + _slug(nome)
+    lid, n = base, 2
+    while os.path.exists(os.path.join(PASTA_LAYOUTS, lid + ".json")):
+        lid, n = "%s_%d" % (base, n), n + 1
+    return lid
+
+
+def salvar_layout(lid, lay):
+    os.makedirs(PASTA_LAYOUTS, exist_ok=True)
+    with open(os.path.join(PASTA_LAYOUTS, lid + ".json"), "w", encoding="utf-8") as f:
+        json.dump(lay, f, ensure_ascii=False)
+
+
+def carregar_layout(lid):
+    try:
+        with open(os.path.join(PASTA_LAYOUTS, lid + ".json"), encoding="utf-8") as f:
+            lay = json.load(f)
+        for k in ("w", "h", "faces", "dpad", "sticks", "pequenos", "poligonos"):
+            lay[k]
+        return lay
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def listar_layouts():
+    """[(id, nome)] das imagens importadas."""
+    out = []
+    try:
+        for arq in sorted(os.listdir(PASTA_LAYOUTS)):
+            if arq.endswith(".json"):
+                lid = arq[:-5]
+                lay = carregar_layout(lid)
+                if lay and os.path.exists(os.path.join(PASTA, "assets", lid + ".png")):
+                    out.append((lid, lay.get("nome") or lid))
+    except OSError:
+        pass
+    return out
+
+
+def layout_para_spec(lay, tipo, foto):
+    """Converte o layout (pixels da foto) na especificação que o desenho já entende."""
+    W, H = lay["w"], lay["h"]
+    cw, ch = max(720, W + 40), max(470, H + 40)
+    pos = lay["faces"]["pos"]
+    fx = sum(pos[n][0] for n in NOMES_FACES) / 4.0
+    fy = sum(pos[n][1] for n in NOMES_FACES) / 4.0
+    dx = (pos["CIRCLE"][0] - pos["SQUARE"][0]) / 2.0
+    dy = (pos["CROSS"][1] - pos["TRIANGLE"][1]) / 2.0
+    sem = TIPOS[tipo].get("sem", set())
+    d, st = lay["dpad"], lay["sticks"]
+    return {"bbox": (0, 0, W, H), "area": ((cw - W) / 2.0, 18, W, H), "canvas_w": cw, "canvas_h": ch,
+            "foto": foto, "claro": bool(lay.get("claro")),
+            "poligonos": [(p["nome"], [tuple(q) for q in p["pts"]], "", 9)
+                          for p in lay["poligonos"] if p["nome"] not in sem],
+            "dpad": {"x": d["x"], "y": d["y"], "arm": d["arm"], "esp": d["arm"] * 0.75},
+            "faces": {"x": fx, "y": fy, "dx": dx, "dy": dy, "r": lay["faces"]["r"],
+                      "estilo": lay["faces"].get("estilo"), "pos": pos},
+            "sticks": {"L": tuple(st["L"]), "R": tuple(st["R"]), "base": st["base"], "cap": st["cap"]},
+            "pequenos": [dict(p) for p in lay["pequenos"] if p["nome"] not in sem]}
+
+
+def spec_para_layout(sp, w_img, h_img):
+    """Faz o caminho inverso, para poder ajustar as imagens que já vêm com o programa."""
+    x0, y0, w, h = sp["bbox"]
+    aw, ah = sp["area"][2], sp["area"][3]
+    esc = min(aw / float(w), ah / float(h))
+    P = lambda x, y: [(x - x0) * esc, (y - y0) * esc]
+    f, d, st = sp["faces"], sp["dpad"], sp["sticks"]
+    pos = {"TRIANGLE": P(f["x"], f["y"] - f["dy"]), "CIRCLE": P(f["x"] + f["dx"], f["y"]),
+           "CROSS": P(f["x"], f["y"] + f["dy"]), "SQUARE": P(f["x"] - f["dx"], f["y"])}
+    peq = []
+    for p in sp.get("pequenos", []):
+        x, y = P(p["x"], p["y"])
+        if p["forma"] == "ret":
+            peq.append({"nome": p["nome"], "forma": "ret", "x": x, "y": y, "w": p["w"] * esc, "h": p["h"] * esc})
+        else:
+            peq.append({"nome": p["nome"], "forma": "circ", "x": x, "y": y, "r": p["r"] * esc})
+    dx, dy = P(d["x"], d["y"])
+    return {"versao": 1, "estilo": None, "w": w_img, "h": h_img, "claro": bool(sp.get("claro")),
+            "faces": {"estilo": f.get("estilo"), "r": f["r"] * esc, "pos": pos},
+            "dpad": {"x": dx, "y": dy, "arm": d["arm"] * esc},
+            "sticks": {"L": P(*st["L"]), "R": P(*st["R"]), "base": st["base"] * esc, "cap": st["cap"] * esc},
+            "pequenos": peq,
+            "poligonos": [{"nome": n, "pts": [P(*q) for q in pts]} for n, pts, _, _ in sp.get("poligonos", [])]}
+
+
+
+
 def iniciar_gui(minimizado=False):
     import tkinter as tk
     from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -1344,6 +1769,275 @@ def iniciar_gui(minimizado=False):
         return "#%02x%02x%02x" % tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
     # ============================================================ painel de um controle
+    class EditorLayout(tk.Toplevel):
+        """Editor das áreas clicáveis. Arraste para mover, roda do mouse para mudar o tamanho,
+        setas para ajuste fino; nos ombros, arraste os pontos amarelos do contorno."""
+
+        def __init__(self, pai, lay, png, tipo, rot, ao_salvar, surf=None, ao_cancelar=None,
+                     titulo="Ajustar áreas clicáveis"):
+            super().__init__(pai)
+            self.title(titulo)
+            self.transient(pai)
+            self.resizable(False, False)
+            self.lay, self.png, self.tipo, self.rot = copiar(lay), png, tipo, rot
+            self.ao_salvar, self.ao_cancelar, self.surf = ao_salvar, ao_cancelar, surf
+            self.W, self.H = self.lay["w"], self.lay["h"]
+            self.cw, self.ch = max(720, self.W + 40), max(470, self.H + 40)
+            self.ox, self.oy = (self.cw - self.W) / 2.0, 18.0
+            self.sel, self.arrasto = None, None
+            self.var_nomes = tk.BooleanVar(value=True)
+            barra = ttk.Frame(self)
+            barra.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 2))
+            ttk.Label(barra, text="Estilo do layout:").pack(side="left")
+            self.cb_estilo = ttk.Combobox(barra, state="readonly", width=30, values=list(ESTILOS_LAYOUT.values()))
+            self.cb_estilo.set(ESTILOS_LAYOUT.get(self.lay.get("estilo"), ESTILOS_LAYOUT[
+                ESTILO_DO_TIPO.get(tipo, "ps_moderno")]))
+            self.cb_estilo.pack(side="left", padx=6)
+            if surf is not None:
+                ttk.Button(barra, text="Refazer o reconhecimento", command=self.refazer).pack(side="left", padx=4)
+            ttk.Checkbutton(barra, text="Mostrar nomes", variable=self.var_nomes,
+                            command=self.desenhar).pack(side="left", padx=8)
+            self.cv = tk.Canvas(self, width=self.cw, height=self.ch, highlightthickness=0,
+                                bg="#2a2d34" if self.lay.get("claro") else "#d9dce3")
+            self.cv.grid(row=1, column=0, padx=8)
+            self._img = tk.PhotoImage(file=png)
+            self.cv.create_image(self.ox, self.oy, anchor="nw", image=self._img)
+            self.var_info = tk.StringVar()
+            tk.Label(self, textvariable=self.var_info, justify="left", anchor="nw", height=3, width=1,
+                     fg="#0b5394", font=("Segoe UI", 9), wraplength=self.cw - 20).grid(
+                row=2, column=0, sticky="ew", padx=10, pady=(4, 0))
+            fim = ttk.Frame(self)
+            fim.grid(row=3, column=0, sticky="e", padx=8, pady=8)
+            ttk.Button(fim, text="Cancelar", width=12, command=self.cancelar).pack(side="left", padx=4)
+            ttk.Button(fim, text="Salvar e usar", width=14, command=self.salvar).pack(side="left", padx=4)
+            self.cv.bind("<Button-1>", self._press)
+            self.cv.bind("<B1-Motion>", self._mover_mouse)
+            self.cv.bind("<ButtonRelease-1>", lambda e: setattr(self, "arrasto", None))
+            self.cv.bind("<MouseWheel>", self._roda)
+            self.cv.bind("<Button-4>", self._roda)
+            self.cv.bind("<Button-5>", self._roda)
+            for tecla, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
+                self.bind("<%s>" % tecla, lambda e, d=(dx, dy): self._nudge(*d, 1))
+                self.bind("<Shift-%s>" % tecla, lambda e, d=(dx, dy): self._nudge(*d, 5))
+            self.protocol("WM_DELETE_WINDOW", self.cancelar)
+            self._info()
+            self.desenhar()
+
+        # ---- peças editáveis (coordenadas em pixels da foto)
+        def _alvos(self):
+            L = self.lay
+            return ([("face", n) for n in NOMES_FACES] + [("dpad", None), ("stick", "L"), ("stick", "R")]
+                    + [("peq", i) for i in range(len(L["pequenos"]))]
+                    + [("poli", i) for i in range(len(L["poligonos"]))])
+
+        def _nome(self, alvo):
+            t, k = alvo
+            L = self.lay
+            if t == "face":
+                return self.rot(k).split(" (")[0]
+            if t == "dpad":
+                return "D-pad"
+            if t == "stick":
+                return "Analóg. esq." if k == "L" else "Analóg. dir."
+            if t == "peq":
+                return self.rot(L["pequenos"][k]["nome"]).split(" (")[0]
+            return self.rot(L["poligonos"][k]["nome"]).split(" (")[0]
+
+        def _logico(self, alvo):
+            t, k = alvo
+            L = self.lay
+            return (k if t == "face" else L["pequenos"][k]["nome"] if t == "peq"
+                    else L["poligonos"][k]["nome"] if t == "poli" else None)
+
+        def _geo(self, alvo):
+            t, k = alvo
+            L = self.lay
+            if t == "face":
+                x, y = L["faces"]["pos"][k]
+                return ("circ", x, y, L["faces"]["r"])
+            if t == "dpad":
+                d = L["dpad"]
+                return ("rect", d["x"] - d["arm"], d["y"] - d["arm"], d["x"] + d["arm"], d["y"] + d["arm"])
+            if t == "stick":
+                x, y = L["sticks"][k]
+                return ("circ", x, y, L["sticks"]["base"])
+            if t == "peq":
+                p = L["pequenos"][k]
+                if p["forma"] == "ret":
+                    return ("rect", p["x"] - p["w"] / 2, p["y"] - p["h"] / 2, p["x"] + p["w"] / 2, p["y"] + p["h"] / 2)
+                return ("circ", p["x"], p["y"], p["r"])
+            return ("poly", L["poligonos"][k]["pts"])
+
+        def _hit(self, x, y):
+            alvos = self._alvos()
+            ordem = [a for a in alvos if a[0] in ("face", "peq")] + [a for a in alvos if a[0] == "stick"] \
+                + [a for a in alvos if a[0] == "dpad"]
+            polis = sorted((a for a in alvos if a[0] == "poli"), key=lambda a: self._area(self._geo(a)[1]))
+            for a in ordem + polis:
+                g = self._geo(a)
+                if g[0] == "circ" and (x - g[1]) ** 2 + (y - g[2]) ** 2 <= (g[3] + 3) ** 2:
+                    return a
+                if g[0] == "rect" and g[1] - 3 <= x <= g[3] + 3 and g[2] - 3 <= y <= g[4] + 3:
+                    return a
+                if g[0] == "poly" and _ponto_em_poligono(x, y, g[1]):
+                    return a
+            return None
+
+        @staticmethod
+        def _area(pts):
+            return abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                           for i in range(len(pts)))) / 2.0
+
+        def _mover(self, alvo, dx, dy):
+            t, k = alvo
+            L = self.lay
+            if t == "face":
+                L["faces"]["pos"][k][0] += dx
+                L["faces"]["pos"][k][1] += dy
+            elif t == "dpad":
+                L["dpad"]["x"] += dx
+                L["dpad"]["y"] += dy
+            elif t == "stick":
+                L["sticks"][k][0] += dx
+                L["sticks"][k][1] += dy
+            elif t == "peq":
+                L["pequenos"][k]["x"] += dx
+                L["pequenos"][k]["y"] += dy
+            else:
+                for q in L["poligonos"][k]["pts"]:
+                    q[0] += dx
+                    q[1] += dy
+
+        def _tamanho(self, alvo, f):
+            t, k = alvo
+            L = self.lay
+            if t == "face":
+                L["faces"]["r"] = max(4.0, L["faces"]["r"] * f)
+            elif t == "dpad":
+                L["dpad"]["arm"] = max(8.0, L["dpad"]["arm"] * f)
+            elif t == "stick":
+                L["sticks"]["base"] = max(8.0, L["sticks"]["base"] * f)
+                L["sticks"]["cap"] = L["sticks"]["base"] * 0.72
+            elif t == "peq":
+                p = L["pequenos"][k]
+                for c in ("r", "w", "h"):
+                    if c in p:
+                        p[c] = max(3.0, p[c] * f)
+            else:
+                pts = L["poligonos"][k]["pts"]
+                cx = sum(q[0] for q in pts) / len(pts)
+                cy = sum(q[1] for q in pts) / len(pts)
+                for q in pts:
+                    q[0], q[1] = cx + (q[0] - cx) * f, cy + (q[1] - cy) * f
+
+        # ---- desenho
+        def desenhar(self):
+            cv = self.cv
+            cv.delete("ov")
+            sem = TIPOS[self.tipo].get("sem", set())
+            for alvo in self._alvos():
+                g = self._geo(alvo)
+                logico = self._logico(alvo)
+                cor = "#ffd54f" if alvo == self.sel else ("#9aa0a6" if logico in sem else "#1e88e5")
+                larg = 3 if alvo == self.sel else 2
+                dash = (4, 3) if logico in sem else ()
+                ox, oy = self.ox, self.oy
+                if g[0] == "circ":
+                    cv.create_oval(g[1] - g[3] + ox, g[2] - g[3] + oy, g[1] + g[3] + ox, g[2] + g[3] + oy,
+                                   outline=cor, width=larg, dash=dash, tags="ov")
+                    tx, ty = g[1] + ox, g[2] - g[3] + oy - 8
+                elif g[0] == "rect":
+                    cv.create_rectangle(g[1] + ox, g[2] + oy, g[3] + ox, g[4] + oy, outline=cor, width=larg,
+                                        dash=dash, tags="ov")
+                    tx, ty = (g[1] + g[3]) / 2 + ox, g[2] + oy - 8
+                else:
+                    cv.create_polygon([c + (ox if i % 2 == 0 else oy) for q in g[1] for i, c in enumerate(q)],
+                                      outline=cor, fill="", width=larg, dash=dash, tags="ov")
+                    tx = sum(q[0] for q in g[1]) / len(g[1]) + ox
+                    ty = sum(q[1] for q in g[1]) / len(g[1]) + oy
+                if self.var_nomes.get():
+                    i = cv.create_text(tx, ty, text=self._nome(alvo), fill="white", font=("Segoe UI", 8), tags="ov")
+                    bb = cv.bbox(i)
+                    if bb:
+                        r = cv.create_rectangle(bb[0] - 3, bb[1] - 1, bb[2] + 3, bb[3] + 1, fill="#101216",
+                                                outline="", tags="ov")
+                        cv.tag_lower(r, i)
+            if self.sel and self.sel[0] == "poli":
+                for q in self.lay["poligonos"][self.sel[1]]["pts"]:
+                    cv.create_oval(q[0] + self.ox - 5, q[1] + self.oy - 5, q[0] + self.ox + 5, q[1] + self.oy + 5,
+                                   fill="#ffd54f", outline="#333333", tags="ov")
+
+        def _info(self):
+            d = self.lay.get("diagnostico") or {}
+            linhas = ["Arraste uma peça para mover · roda do mouse: tamanho · setas: ajuste fino (Shift: mais) · "
+                      "nos ombros, arraste os pontos amarelos do contorno."]
+            if d:
+                linhas.append("Reconhecimento: %d vista(s); botões de ação %s." % (
+                    d.get("vistas", 1), "achados pela cor dos símbolos" if d.get("faces_por_cor")
+                    else "posicionados pelo modelo do estilo (sem cor para guiar)"))
+                linhas += d.get("avisos", [])
+            self.var_info.set("\n".join(linhas))
+
+        # ---- mouse e teclado
+        def _press(self, e):
+            x, y = e.x - self.ox, e.y - self.oy
+            self.focus_set()
+            if self.sel and self.sel[0] == "poli":
+                for i, q in enumerate(self.lay["poligonos"][self.sel[1]]["pts"]):
+                    if math.hypot(x - q[0], y - q[1]) <= 8:
+                        self.arrasto = ("vertice", i, x, y)
+                        return
+            self.sel = self._hit(x, y)
+            self.arrasto = ("mover", None, x, y) if self.sel else None
+            self.desenhar()
+
+        def _mover_mouse(self, e):
+            if not self.arrasto:
+                return
+            modo, i, x0, y0 = self.arrasto
+            x, y = e.x - self.ox, e.y - self.oy
+            if modo == "vertice":
+                q = self.lay["poligonos"][self.sel[1]]["pts"][i]
+                q[0], q[1] = x, y
+            elif self.sel:
+                self._mover(self.sel, x - x0, y - y0)
+            self.arrasto = (modo, i, x, y)
+            self.desenhar()
+
+        def _roda(self, e):
+            alvo = self.sel or self._hit(e.x - self.ox, e.y - self.oy)
+            if not alvo:
+                return
+            sobe = (getattr(e, "delta", 0) > 0) or getattr(e, "num", 0) == 4
+            self._tamanho(alvo, 1.06 if sobe else 1 / 1.06)
+            self.desenhar()
+
+        def _nudge(self, dx, dy, passo):
+            if self.sel:
+                self._mover(self.sel, dx * passo, dy * passo)
+                self.desenhar()
+
+        def refazer(self):
+            chave = next((k for k, v in ESTILOS_LAYOUT.items() if v == self.cb_estilo.get()), "ps_moderno")
+            try:
+                novo = detectar_layout(self.surf, chave)
+            except Exception as ex:
+                messagebox.showerror("Reconhecimento", str(ex), parent=self)
+                return
+            novo["claro"], novo["nome"] = self.lay.get("claro"), self.lay.get("nome")
+            self.lay, self.sel = novo, None
+            self._info()
+            self.desenhar()
+
+        def salvar(self):
+            self.ao_salvar(self.lay)
+            self.destroy()
+
+        def cancelar(self):
+            if self.ao_cancelar:
+                self.ao_cancelar()
+            self.destroy()
+
     class Painel(ttk.Frame):
         def __init__(self, app, pai, sc, slot):
             super().__init__(pai)
@@ -1391,10 +2085,14 @@ def iniciar_gui(minimizado=False):
             self.cb_disp.grid(row=0, column=1, sticky="w", padx=6)
             self.cb_disp.bind("<<ComboboxSelected>>", self._mudou_disp)
             ttk.Label(topo, text="Emular como:").grid(row=1, column=0, sticky="w", pady=(4, 0))
-            self.cb_tipo = ttk.Combobox(topo, width=24, state="readonly",
+            fr_tipo = ttk.Frame(topo)
+            fr_tipo.grid(row=1, column=1, sticky="w", padx=6, pady=(4, 0))
+            self.cb_tipo = ttk.Combobox(fr_tipo, width=24, state="readonly",
                                         values=[TIPOS[k]["nome"] for k in TIPOS])
             self.cb_tipo.set(TIPOS[self.sc["tipo"]]["nome"])
-            self.cb_tipo.grid(row=1, column=1, sticky="w", padx=6, pady=(4, 0))
+            self.cb_tipo.pack(side="left")
+            self.btn_img = ttk.Button(fr_tipo, text="Imagem…", width=10, command=self.menu_imagem)
+            self.btn_img.pack(side="left", padx=(8, 0))
             self.cb_tipo.bind("<<ComboboxSelected>>", self._mudou_tipo)
             self.var_ctrl = tk.StringVar(value="Procurando controle... (conecte o USB)")
             ttk.Label(topo, textvariable=self.var_ctrl, foreground="#5f6368"
@@ -1648,11 +2346,136 @@ def iniciar_gui(minimizado=False):
             self.modo_imagem = False
             self.cv.delete("all")
             self.cor_leg = VAZIO
-            self._desenhar_spec(SPECS[TIPOS[self.sc["tipo"]]["desenho"]])
+            self._desenhar_spec(self._spec_atual())
             self._criar_setas()
             self.atualizar_rotulos()
             self.cv.tag_raise("badge")
             self.cv.tag_raise("seta")
+
+        def _spec_atual(self):
+            lid = self.sc.get("imagem")
+            if lid:
+                lay = carregar_layout(lid)
+                if lay and os.path.exists(os.path.join(PASTA, "assets", lid + ".png")):
+                    try:
+                        return layout_para_spec(lay, self.sc["tipo"], lid + ".png")
+                    except (KeyError, TypeError):
+                        pass
+            return SPECS[TIPOS[self.sc["tipo"]]["desenho"]]
+
+        # ---- imagem do controle: importar, reconhecer, ajustar
+        def menu_imagem(self):
+            m = tk.Menu(self, tearoff=0)
+            m.add_command(label="Importar imagem do controle…", command=self.importar_imagem)
+            m.add_command(label="Ajustar as áreas clicáveis desta imagem…", command=self.ajustar_imagem)
+            lays = listar_layouts()
+            if lays:
+                sub = tk.Menu(m, tearoff=0)
+                for lid, nome in lays:
+                    sub.add_command(label=("✓ " if lid == self.sc.get("imagem") else "    ") + nome,
+                                    command=lambda lid=lid: self.usar_imagem(lid))
+                m.add_cascade(label="Usar uma imagem importada", menu=sub)
+            m.add_separator()
+            m.add_command(label="Voltar à imagem original", command=lambda: self.usar_imagem(None),
+                          state="normal" if self.sc.get("imagem") else "disabled")
+            m.add_command(label="Excluir esta imagem importada", command=self.excluir_imagem,
+                          state="normal" if self.sc.get("imagem") else "disabled")
+            self._menu_img = m
+            m.tk_popup(self.btn_img.winfo_rootx(), self.btn_img.winfo_rooty() + self.btn_img.winfo_height())
+
+        def usar_imagem(self, lid):
+            self.sc["imagem"] = lid
+            salvar_config(self.app.cfg)
+            self.redesenhar()
+            self.var_msg.set("Imagem do controle trocada." if lid else "Voltou à imagem original.")
+
+        def importar_imagem(self):
+            caminho = filedialog.askopenfilename(
+                parent=self, title="Escolha a foto do controle",
+                filetypes=[("Imagens", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"), ("Todos", "*.*")])
+            if not caminho:
+                return
+            nome = os.path.splitext(os.path.basename(caminho))[0]
+            lid = novo_id_layout(nome)
+            png = os.path.join(PASTA, "assets", lid + ".png")
+            try:
+                self.var_msg.set("Reconhecendo a imagem…")
+                self.update_idletasks()
+                surf = preparar_imagem(caminho, png)
+                lay = detectar_layout(surf, ESTILO_DO_TIPO.get(self.sc["tipo"], "ps_moderno"))
+            except Exception as e:
+                if os.path.exists(png):
+                    os.remove(png)
+                messagebox.showerror(
+                    "Imagem do controle",
+                    "Não consegui reconhecer o controle nesta imagem.\n\nUse uma foto de cima, com o controle "
+                    "inteiro e fundo liso (ou PNG com fundo transparente).\n\n(%s)" % e, parent=self)
+                self.var_msg.set(MSG_PADRAO)
+                return
+            lay["claro"] = luminosidade_media(surf) > 140
+            lay["nome"] = nome
+
+            def salvar(l):
+                salvar_layout(lid, l)
+                self.sc["imagem"] = lid
+                salvar_config(self.app.cfg)
+                self.redesenhar()
+                self.var_msg.set("Imagem aplicada. Para ajustar de novo: Imagem… > Ajustar as áreas clicáveis.")
+
+            def cancelar():
+                if os.path.exists(png):
+                    os.remove(png)
+                self.var_msg.set(MSG_PADRAO)
+            self._editor = EditorLayout(self, lay, png, self.sc["tipo"], self.rot, salvar, surf=surf,
+                                        ao_cancelar=cancelar, titulo="Importar imagem — confira as áreas clicáveis")
+
+        def ajustar_imagem(self):
+            lid = self.sc.get("imagem")
+            lay = carregar_layout(lid) if lid else None
+            png = os.path.join(PASTA, "assets", lid + ".png") if lid else None
+            if lay and os.path.exists(png):
+                def salvar(l):
+                    salvar_layout(lid, l)
+                    self.redesenhar()
+                    self.var_msg.set("Áreas clicáveis atualizadas.")
+                self._editor = EditorLayout(self, lay, png, self.sc["tipo"], self.rot, salvar)
+                return
+            sp = SPECS[TIPOS[self.sc["tipo"]]["desenho"]]
+            if not sp.get("foto") or not os.path.exists(caminho_asset(sp["foto"])):
+                messagebox.showinfo("Imagem do controle", "Este modelo ainda não usa uma foto. Importe uma "
+                                    "imagem primeiro (Imagem… > Importar imagem do controle).", parent=self)
+                return
+            novo = novo_id_layout("minha " + TIPOS[self.sc["tipo"]]["curto"])
+            destino = os.path.join(PASTA, "assets", novo + ".png")
+            os.makedirs(os.path.dirname(destino), exist_ok=True)
+            shutil.copyfile(caminho_asset(sp["foto"]), destino)
+            surf = pygame.image.load(destino)
+            lay = spec_para_layout(sp, surf.get_width(), surf.get_height())
+            lay["nome"] = "Minha %s" % TIPOS[self.sc["tipo"]]["curto"]
+
+            def salvar_copia(l):
+                salvar_layout(novo, l)
+                self.sc["imagem"] = novo
+                salvar_config(self.app.cfg)
+                self.redesenhar()
+                self.var_msg.set("Cópia ajustada criada e em uso. A imagem original continua disponível.")
+
+            def cancelar():
+                if os.path.exists(destino):
+                    os.remove(destino)
+            self._editor = EditorLayout(self, lay, destino, self.sc["tipo"], self.rot, salvar_copia,
+                                        ao_cancelar=cancelar, titulo="Ajustar as áreas clicáveis (cria uma cópia)")
+
+        def excluir_imagem(self):
+            lid = self.sc.get("imagem")
+            if not lid or not messagebox.askyesno("Excluir imagem", "Excluir esta imagem importada?", parent=self):
+                return
+            for arq in (os.path.join(PASTA_LAYOUTS, lid + ".json"), os.path.join(PASTA, "assets", lid + ".png")):
+                try:
+                    os.remove(arq)
+                except OSError:
+                    pass
+            self.usar_imagem(None)
 
         def _registrar(self, nome, shapes, badge_xy, geom=None):
             tag = "p:" + nome
@@ -1908,6 +2731,8 @@ def iniciar_gui(minimizado=False):
                 itens = [("TRIANGLE", x, y - dy, "△", "#4cc9a0"), ("CIRCLE", x + dx, y, "○", "#ef6a7c"),
                          ("CROSS", x, y + dy, "✕", "#6c9bff"), ("SQUARE", x - dx, y, "□", "#e59ad3")]
                 fam = "Segoe UI Symbol"
+            if f.get("pos"):
+                itens = [(n, f["pos"][n][0], f["pos"][n][1], sm, co) for n, _, _, sm, co in itens]
             rr = self.R(r)
             for nome, px, py, simbolo, cor in itens:
                 cx, cy = self.T(px, py)
